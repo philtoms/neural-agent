@@ -19,7 +19,10 @@ else:
     files = [p for p in sessions.glob("*/*task-*.jsonl")]
 files = sorted(files, key=lambda p: p.stat().st_mtime)
 if not files:
-    sys.exit("No task sessions found.")
+    if len(sys.argv) == 1:   # watching for a handover that hasn't happened yet
+        print("No task sessions yet - one appears when the agent hands work to a subagent.")
+        sys.exit(0)
+    sys.exit("No task session matching that id.")
 log = files[-1]
 
 

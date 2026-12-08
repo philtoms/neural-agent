@@ -151,12 +151,13 @@ def cli():
     tavily = ask("A Tavily key, for web search (tavily.com; the free tier is fine)")
     if tavily:
         new["TAVILY_API_KEY"] = tavily
-    # Two more model providers, for the heavy model and the small one. They
-    # must serve an OpenAI-compatible API; the model ids are set in .env
-    # (MODEL_HEAVY, MODEL_MINI) if you want different ones.
-    for name, role in (("devu", "heavy model: research, coding, long tasks"),
-                       ("gufu", "mini model: quick small jobs")):
-        base = ask(f"{name}: base URL for the {role} (e.g. https://host/v1)")
+    # Extra model providers, OpenAI-compatible (a local LLM server, a
+    # work-provided endpoint). The names here are just examples: any provider
+    # you add in .env the same way registers itself. Which role runs on which
+    # provider is a .env choice, MODEL_FAST / MODEL_HEAVY / MODEL_MINI; these
+    # defaults put devu under the heavy role and gufu under the mini one.
+    for name in ("devu", "gufu"):
+        base = ask(f"{name} (optional extra provider): base URL (e.g. https://host/v1)")
         if base:
             new[f"{name.upper()}_BASE_URL"] = base
             key = ask(f"{name}: API key")

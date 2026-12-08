@@ -26,9 +26,13 @@ WORKSPACE_GIT = ROOT / "data" / "workspace.git"
 RUNNER = os.environ.get("RUNNER", "127.0.0.1:9000")
 MCP_URL = os.environ.get("MCP_URL", "http://127.0.0.1:8001/mcp")
 
-# Model roles: what each job runs on. ./setup fills the keys in .env; MODEL_*
-# override the defaults. An explicit "provider/id" also works anywhere a role
-# name is accepted. Old timers may still say 'sonnet'/'opus': mapped below.
+# Model roles: what each job runs on. A role is just a name — which provider
+# and model it means is yours to set, not a rule: MODEL_HEAVY=zai/glm-4.7 in
+# .env runs the heavy role on zai. Same for MODEL_FAST / MODEL_MINI. An
+# explicit "provider/id" also works anywhere a role is accepted. Custom
+# OpenAI-compatible providers register themselves from <NAME>_BASE_URL /
+# <NAME>_API_KEY pairs (see prepare_home). Old timers may still say
+# 'sonnet'/'opus': mapped below.
 DEFAULT_MODELS = {"fast": "zai/glm-5.3-flash",
                   "heavy": "devu/halogen-qwen3.8-27b",
                   "mini": "gufu/Inkling-2-Mini"}
@@ -143,11 +147,13 @@ def agent_env():
         "GIT_DIR": str(WORKSPACE_GIT),
         "GIT_WORK_TREE": str(WORKSPACE),
     }
-    # Optional keys and overrides: present only if the person set them.
-    for key in ("TAVILY_API_KEY", "DEVU_API_KEY", "DEVU_BASE_URL", "GUFU_API_KEY",
-                "GUFU_BASE_URL", "MODEL_FAST", "MODEL_HEAVY", "MODEL_MINI"):
-        if config.get(key):
-            env[key] = config[key]
+    # Optional keys and overrides: present only if the person set them. Every
+    # API key and base URL you configured (any provider, Tavily included) and
+    # every MODEL_* override flows through — pi reads the keys at request time,
+    # and the task extension resolves MODEL_* itself.
+    for key, value in config.items():
+        if key.endswith("_API_KEY") or key.endswith("_BASE_URL") or key.startswith("MODEL_"):
+            env[key] = value
     return env
 
 
@@ -192,23 +198,40 @@ def prepare_home():
         "description": "Harness tools: message the person now, set follow-ups and "
                        "schedules, list and cancel timers, check and request updates, "
                        "and the approval check."}}})
-    # The extra model providers (devu, gufu), if the person configured them in
-    # .env. The key is read from the environment at request time, never stored.
+    # Extra model providers, straight from .env: any <NAME>_BASE_URL with its
+    # <NAME>_API_KEY becomes an OpenAI-compatible provider in pi (DEVU_BASE_URL
+    # -> the provider "devu"). Roles are detached from providers: a provider is
+    # registered with exactly the models some role points at it, so
+    # MODEL_HEAVY=zai/glm-4.7 simply leaves devu out. zai itself is built into
+    # pi (its key is already in the environment), so it's never registered here.
     config = read_config()
     providers = {}
-    for provider, role in (("devu", "MODEL_HEAVY"), ("gufu", "MODEL_MINI")):
-        base = config.get(f"{provider.upper()}_BASE_URL")
-        if base:
-            model = resolve_model(config.get(role, DEFAULT_MODELS[{"devu": "heavy", "gufu": "mini"}[provider]]),
-                                  config).split("/", 1)[-1]
-            providers[provider] = {
-                "baseUrl": base, "api": "openai-completions",
-                "apiKey": f"${{{provider.upper()}_API_KEY}}",
-                "models": [{"id": model, "name": model, "reasoning": False, "input": ["text"],
-                            "contextWindow": 128000, "maxTokens": 16384,
-                            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]}
-    if providers:
-        merge_json(PI_DIR / "models.json", {"providers": providers})
+    for key, base in sorted(config.items()):
+        if not key.endswith("_BASE_URL") or key.startswith("ZAI_"):
+            continue
+        name = key[:-len("_BASE_URL")].lower()
+        if not config.get(f"{name.upper()}_API_KEY"):
+            continue
+        models = []
+        for role in DEFAULT_MODELS:
+            model = resolve_model(role, config)
+            if model.startswith(f"{name}/"):
+                model = model.split("/", 1)[1]
+                if model not in models:
+                    models.append(model)
+        if not models:
+            continue   # configured, but no role points at it
+        providers[name] = {
+            "baseUrl": base, "api": "openai-completions",
+            "apiKey": f"${{{name.upper()}_API_KEY}}",
+            "models": [{"id": m, "name": m, "reasoning": False, "input": ["text"],
+                        "contextWindow": 128000, "maxTokens": 16384,
+                        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}
+                       for m in models]}
+    # Always rewritten whole: providers here are harness-owned, so removing a
+    # provider or its last role from .env drops it on the next turn. Other
+    # top-level keys (if any) survive the merge.
+    merge_json(PI_DIR / "models.json", {"providers": providers})
     # Start with empty memory files the first time; the agent fills them in.
     (MEMORY / "notes").mkdir(parents=True, exist_ok=True)
     for name, heading in [("instructions.md", "# Standing orders"), ("index.md", "# Memory index")]:

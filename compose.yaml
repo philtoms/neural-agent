@@ -27,6 +27,9 @@ services:
       RUNNER_HOST: 0.0.0.0
       ZAI_API_KEY: ${ZAI_API_KEY:-}
       TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      # Extra model providers: <NAME>_BASE_URL + <NAME>_API_KEY here, then
+      # MODEL_HEAVY/MODEL_MINI/MODEL_FAST to point a role at it (devu and gufu
+      # are examples). Which role runs where is yours to choose; see ONBOARDING.
       DEVU_BASE_URL: ${DEVU_BASE_URL:-}
       DEVU_API_KEY: ${DEVU_API_KEY:-}
       GUFU_BASE_URL: ${GUFU_BASE_URL:-}

@@ -83,9 +83,9 @@ Each answer is checked right away, so a typo can't slip through.
 
 1. **Model keys.** Paste your z.ai API key (create one at https://z.ai, API
    Keys). Setup checks it with a tiny model call. Optionally add a Tavily key
-   (https://tavily.com, for web search) and the base URLs and keys of two more
-   OpenAI-compatible providers — the heavy model for research and coding, and
-   a small one for quick jobs.
+   (https://tavily.com, for web search) and any OpenAI-compatible providers —
+   a base URL and key each (the two examples, devu and gufu, are wired to the
+   heavy and mini roles by default; see "The models" below to change that).
 2. **Telegram.** On Telegram, open **@BotFather**, send `/newbot`, choose a
    name and a username ending in `bot`. Paste the token it gives you. Then
    send your new bot a message ("hi"): setup spots it, and from then on your
@@ -130,6 +130,20 @@ When setup finishes, it prints your agent's private links:
 
 ## Good to know
 
+- **The models:** the agent speaks in roles — `fast` (everyday chat), `heavy`
+  (the `task` subagent, research, coding) and `mini` (small scheduled jobs).
+  Which model each role means is yours to set in `.env`; nothing is tied to a
+  provider:
+
+      MODEL_HEAVY=zai/glm-4.7        # heavy work on zai instead of devu
+      MODEL_FAST=devu/<model-id>     # everyday chat on your own endpoint
+
+  Any provider works: zai (built in, your key already works), or your own
+  OpenAI-compatible endpoints — any `<NAME>_BASE_URL` + `<NAME>_API_KEY` pair
+  you put in `.env` registers as the provider `<name>` (DEVU_BASE_URL →
+  `devu`), serving whichever models you point roles at. Extra providers also
+  need two lines in `compose.yaml`'s runner environment (the devu/gufu lines
+  show the pattern), then `bin/restart`.
 - **Change anything:** run `./setup` again. It keeps what's set unless you
   replace it.
 - **Stop / start:** `podman compose down` / `podman compose up -d` (in the

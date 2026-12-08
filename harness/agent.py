@@ -309,6 +309,7 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
     # or any session file growing (a task subagent streams into its own file
     # while the main turn waits on the tool). After 5 quiet minutes: kill.
     last_record = time.time()
+    last_heartbeat = time.time()
 
     def quiet_seconds():
         newest = last_record
@@ -338,11 +339,15 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
         # pi streams deltas, so the queue can stay busy for minutes.
         if time.time() - last_check >= 1:
             last_check = time.time()
-            if quiet_seconds() > 300:
+            quiet = quiet_seconds()
+            if quiet > 300:
                 sock.shutdown(socket.SHUT_RDWR)
                 sock.close()
                 raise RuntimeError("the model went quiet for 5 minutes mid-turn "
                                    "(a stream died and pi never noticed); the turn was killed")
+            if quiet > 60 and time.time() - last_heartbeat >= 60:
+                last_heartbeat = time.time()
+                print(f"worker: turn alive but quiet {int(quiet)}s (no records, no session writes)")
             if prompt_id and not state["closed"]:
                 for text in more_messages():
                     send(text)

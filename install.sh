@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install your agent, or update the one you have. The same command does both:
 #
-#   curl -fsSL https://raw.githubusercontent.com/avbiswas/neural-agent/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/philtoms/neural-agent/main/install.sh | bash
 #
 # First time: downloads it to ~/neural-agent and runs ./setup.
 # After that: gets the latest code and restarts it. Your settings (.env), the
@@ -9,7 +9,7 @@
 #
 # Somewhere else:  ... | NEURAL_AGENT_DIR=~/my-agent bash
 set -euo pipefail
-REPO=https://github.com/avbiswas/neural-agent.git
+REPO=https://github.com/philtoms/neural-agent.git
 DIR=${NEURAL_AGENT_DIR:-$HOME/neural-agent}
 
 command -v git >/dev/null || { echo "Install git first (macOS: xcode-select --install; Linux: sudo apt install -y git)."; exit 1; }

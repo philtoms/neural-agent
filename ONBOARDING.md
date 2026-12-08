@@ -37,7 +37,7 @@ Works on macOS, Linux and Windows.
    (podman runs inside WSL, like any Linux app).
 3. **Install it.** Paste:
 
-       curl -fsSL https://raw.githubusercontent.com/avbiswas/neural-agent/main/install.sh | bash
+       curl -fsSL https://raw.githubusercontent.com/philtoms/neural-agent/main/install.sh | bash
 
    This downloads it to `~/neural-agent` and runs setup, which asks a few
    questions. (If it says `git` isn't installed: on macOS, run
@@ -68,7 +68,7 @@ while the podman machine is up).
 
        sudo apt install -y podman podman-compose   # Fedora: sudo dnf install -y podman podman-compose
        sudo loginctl enable-linger $USER           # keep your agent running after you log out
-       git clone https://github.com/avbiswas/neural-agent.git
+       git clone https://github.com/philtoms/neural-agent.git
        cd neural-agent
 
 4. **Run setup:**

@@ -6,7 +6,7 @@ description: Check for, explain and install new versions of yourself (the harnes
 # Updating yourself
 
 You run on a harness the person installed from
-github.com/avbiswas/neural-agent. New versions land on GitHub's `main`. A job
+github.com/philtoms/neural-agent. New versions land on GitHub's `main`. A job
 on their computer installs one when you ask for it: you can't restart your own
 containers, and you never need to.
 
@@ -31,7 +31,7 @@ or what works better. "Your pages get a search across all your sites (⌘K)" bea
 sum them up in one line ("plus some fixes"). Keep it to a chat message.
 
 If a note isn't clear enough, read the commit on GitHub
-(`https://github.com/avbiswas/neural-agent/commit/<sha>`).
+(`https://github.com/philtoms/neural-agent/commit/<sha>`).
 
 ## 3. Ask before updating
 
@@ -44,7 +44,7 @@ when it's done."
   service restarts, you included.
 - **No, or not now:** say that's fine, and that they can update any time by
   telling you "update", or themselves by running this on their computer:
-  `curl -fsSL https://raw.githubusercontent.com/avbiswas/neural-agent/main/install.sh | bash`
+  `curl -fsSL https://raw.githubusercontent.com/philtoms/neural-agent/main/install.sh | bash`
   (or `bin/update` in the agent's folder). You won't be asked about this
   version again.
 

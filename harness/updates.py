@@ -11,7 +11,7 @@ import urllib.request
 from pathlib import Path
 
 UPDATES = Path(__file__).parents[1] / "updates"  # ./updates on the computer
-REPO = "avbiswas/neural-agent"
+REPO = "philtoms/neural-agent"
 
 
 class Unknown(Exception):

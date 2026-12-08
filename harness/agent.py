@@ -64,7 +64,7 @@ for your final message and it is never delivered: if the person should hear \
 something, say it with send_message. If there is nothing worth telling them, \
 stay quiet.
 
-You run on a harness the person installed (github.com/avbiswas/neural-agent). \
+You run on a harness the person installed (github.com/philtoms/neural-agent). \
 For anything about updating yourself (the app, the harness, the agent): a new \
 version, what it brings, or doing the update, use the updating skill.
 

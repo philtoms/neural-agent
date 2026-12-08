@@ -61,7 +61,10 @@ echo "Building your agent (the first time takes a few minutes)..."
 podman compose build
 podman compose stop telegram >/dev/null 2>&1 || true  # setup reads your first Telegram message itself
 
-podman compose run --rm --service-ports setup "$@"
+# COMPOSE_PROFILES=setup is what makes the profiled setup service visible; the
+# --profile flag doesn't exist in podman-compose 1.0.6, the env var works
+# everywhere (podman-compose 1.0.6+, docker compose v2).
+COMPOSE_PROFILES=setup podman compose run --rm --service-ports setup "$@"
 
 podman compose up -d
 echo "Waiting for your private address on Tailscale..."
@@ -88,7 +91,7 @@ if [ -z "$name" ]; then
   fi
   exit 1
 fi
-podman compose run --rm setup --urls "https://$name" >/dev/null
+COMPOSE_PROFILES=setup podman compose run --rm setup --urls "https://$name" >/dev/null
 podman compose up -d >/dev/null 2>&1   # so the agent knows its addresses
 
 bin/install-updater || echo "(Skipped: the agent can't update itself here. Update with bin/update.)"

@@ -304,6 +304,23 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
         else:
             prompt_id = request({"type": "prompt", "message": text})
 
+    # A stalled model looks like silence: the connection died and pi never
+    # noticed, so no records come and nothing errors. Alive is any record —
+    # or any session file growing (a task subagent streams into its own file
+    # while the main turn waits on the tool). After 5 quiet minutes: kill.
+    last_record = time.time()
+
+    def quiet_seconds():
+        newest = last_record
+        try:
+            for file in (PI_DIR / "sessions").glob("*/*.jsonl"):
+                modified = file.stat().st_mtime
+                if modified > newest:
+                    newest = modified
+        except OSError:
+            pass  # no sessions yet (very first turn): the records tell enough
+        return time.time() - newest
+
     get_state_id = request({"type": "get_state"})
     prompt_id = None
     send(prompt)
@@ -321,6 +338,11 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
         # pi streams deltas, so the queue can stay busy for minutes.
         if time.time() - last_check >= 1:
             last_check = time.time()
+            if quiet_seconds() > 300:
+                sock.shutdown(socket.SHUT_RDWR)
+                sock.close()
+                raise RuntimeError("the model went quiet for 5 minutes mid-turn "
+                                   "(a stream died and pi never noticed); the turn was killed")
             if prompt_id and not state["closed"]:
                 for text in more_messages():
                     send(text)
@@ -330,6 +352,7 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
             continue
         if line is None:
             break
+        last_record = time.time()
         record = json.loads(line)
         if on_event:
             on_event(record)

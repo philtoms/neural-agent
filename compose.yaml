@@ -127,7 +127,7 @@ services:
   # device ("agent") and serves the sites and the secrets page there, over
   # HTTPS. Nothing else can reach them. Its config: config/tailscale-serve.json.
   tailscale:
-    image: tailscale/tailscale:latest
+    image: docker.io/tailscale/tailscale:latest   # fully qualified: podman won't guess the registry
     restart: unless-stopped
     hostname: ${TS_HOSTNAME:-agent}
     environment:

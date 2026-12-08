@@ -91,9 +91,9 @@ for _ in $(seq 1 45); do
   sleep 2
 done
 if [ -z "$name" ]; then
-  if podman logs "$(podman ps -q --filter "label=com.docker.compose.project=$project" \
-                           --filter "label=com.docker.compose.service=tailscale" | head -1)" 2>&1 \
-     | grep "invalid key" >/dev/null; then
+  container=$(podman ps -aq --filter "label=com.docker.compose.project=$project" \
+                      --filter "label=com.docker.compose.service=tailscale" | head -1)
+  if [ -n "$container" ] && podman logs "$container" 2>&1 | grep "invalid key" >/dev/null; then
     echo "Tailscale rejected your key: it was cut short, already used, or expired."
     echo "Generate a new one and run ./setup again. At the Tailscale step, replace the old key with the new one."
   else

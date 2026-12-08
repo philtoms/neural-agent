@@ -13,7 +13,7 @@ reports, small interactive tools.
 ## See what already exists
 
 ```
-python3 .claude/skills/sites/list_sites.py
+python3 .pi/skills/sites/list_sites.py
 ```
 
 This prints each site's name, URL, last update, title and description. Check

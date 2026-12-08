@@ -1,9 +1,15 @@
 # One image for every service; each service runs one script (see compose.yaml).
 FROM python:3.12-slim
 
-# git and curl for the agent's own work; tzdata so TZ (your timezone) works.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git tzdata \
-    && rm -rf /var/lib/apt/lists/*
+# git and curl for the agent's own work; ripgrep for its searches; tzdata so
+# TZ (your timezone) works. Node.js runs pi, the agent itself.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl git ripgrep tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
+    && apt-get install -y --no-install-recommends nodejs \
+    && rm -rf /var/lib/apt/lists/* \
+    && npm install -g --ignore-scripts @earendil-works/pi-coding-agent@1.7.0 \
+    && npm cache clean --force
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /usr/local/bin/uv
 
 # Everything runs as an ordinary user, never root.
@@ -18,8 +24,6 @@ WORKDIR /app
 # Mount points for the volumes, created as `agent` so the volumes are writable by it.
 RUN mkdir -p data/agent-home data/workspace.git agent/sites agent/sites-data agent/history
 
-# Claude Code, installed for that user (the runner is the only service that uses it).
-RUN curl -fsSL https://claude.ai/install.sh | bash
 ENV PATH=/app/.venv/bin:/home/agent/.local/bin:$PATH \
     PYTHONUNBUFFERED=1
 

@@ -27,12 +27,17 @@
 <h1>Set up your agent</h1>
 <p class="lead">Five steps, about 15 minutes. Each one is checked as you go.</p>
 
-<section class="step" id="s-claude"><h2><span class="num"><span>1</span></span>Claude login</h2>
-  <p class="already" hidden>Already set. Paste a new token below only to replace it.</p>
-  <ol><li>In the terminal on your server (or any computer with Claude Code), run <code>claude setup-token</code>.</li>
-      <li>Open the link it shows, log in with your Claude account (Pro or Max), and paste the code back there.</li>
-      <li>It prints a token starting with <code>sk-ant-oat</code>. Paste it here.</li></ol>
-  <div class="row"><input id="claude" placeholder="sk-ant-oat01-…" autocomplete="off"><button data-check="claude">Check</button></div>
+<section class="step" id="s-zai"><h2><span class="num"><span>1</span></span>Model keys</h2>
+  <p class="already" hidden>Already set. Paste a new key below only to replace it.</p>
+  <p>The agent runs on GLM by <a href="https://z.ai" target="_blank">z.ai</a>. Open their API Keys page, create a key, and paste it here.</p>
+  <div class="row"><input id="zai" placeholder="your z.ai API key…" autocomplete="off"><button data-check="zai">Check</button></div>
+  <div class="msg"></div>
+  <p style="margin-top:16px;color:var(--muted)">Optional, saved as they are (Enter to leave blank):</p>
+  <div class="row"><input id="TAVILY_API_KEY" placeholder="Tavily key — web search (tavily.com)"></div>
+  <div class="row"><input id="DEVU_BASE_URL" placeholder="2nd provider: base URL — the heavy model (e.g. https://host/v1)"></div>
+  <div class="row"><input id="DEVU_API_KEY" placeholder="…its API key"></div>
+  <div class="row"><input id="GUFU_BASE_URL" placeholder="3rd provider: base URL — the mini model"></div>
+  <div class="row"><input id="GUFU_API_KEY" placeholder="…its API key"></div>
   <div class="msg"></div></section>
 
 <section class="step" id="s-telegram"><h2><span class="num"><span>2</span></span>Telegram</h2>
@@ -71,15 +76,15 @@
 </main>
 <script>
 const state = /*STATE*/{};
-const done = {claude: state.claude, telegram: state.telegram, chat: state.telegram, tz: false, tailscale: state.tailscale};
+const done = {zai: state.zai, telegram: state.telegram, chat: state.telegram, tz: false, tailscale: state.tailscale};
 
 function mark() {
-  for (const [id, ok] of Object.entries({claude: done.claude, telegram: done.telegram && done.chat, tz: done.tz,
+  for (const [id, ok] of Object.entries({zai: done.zai, telegram: done.telegram && done.chat, tz: done.tz,
                                          tailscale: done.tailscale, github: state.github}))
     document.getElementById("s-" + id).classList.toggle("done", !!ok);
-  document.getElementById("finish").disabled = !(done.claude && done.telegram && done.chat && done.tz && done.tailscale);
+  document.getElementById("finish").disabled = !(done.zai && done.telegram && done.chat && done.tz && done.tailscale);
 }
-for (const id of ["claude", "telegram", "tailscale", "github"])
+for (const id of ["zai", "telegram", "tailscale", "github"])
   if (state[id]) document.querySelector(`#s-${id} .already`).hidden = false;
 if (state.github) document.getElementById("gh-todo").hidden = true;
 // GitHub opens in its own tab: when you come back here, see whether it's connected.
@@ -95,7 +100,7 @@ window.addEventListener("focus", async () => {
 document.getElementById("tz").value = state.tz || Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 const messages = {
-  claude: ["Checking with Claude… (a few seconds)", "✓ Your Claude login works.", "✗ That token doesn't work. Copy the whole line starting with sk-ant-oat."],
+  zai: ["Checking with a tiny model call… (a few seconds)", "✓ Your key works.", "✗ That key doesn't work. Copy the whole key and try again."],
   telegram: ["Checking…", "✓ Your bot is ready.", "✗ Telegram doesn't know that token. Copy it again from BotFather."],
   chat: ["Waiting for your message… (up to a minute)", "✓ Found you. Only you can talk to your agent.", "✗ No message came. Send your bot a message, then press again."],
   tz: ["Checking…", "✓ Saved.", "✗ Unknown timezone. Use a name like America/New_York."],
@@ -121,7 +126,12 @@ document.querySelectorAll("[data-check]").forEach(button => button.onclick = asy
   button.disabled = false; mark();
 });
 document.getElementById("finish").onclick = async () => {
-  await fetch("/finish", {method: "POST", headers: {"Content-Type": "application/json"}, body: "{}"});
+  const optional = {};
+  for (const id of ["TAVILY_API_KEY", "DEVU_BASE_URL", "DEVU_API_KEY", "GUFU_BASE_URL", "GUFU_API_KEY"]) {
+    const value = (document.getElementById(id).value || "").trim();
+    if (value) optional[id] = value;
+  }
+  await fetch("/finish", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(optional)});
   document.getElementById("app").innerHTML = `<div class="done-all"><h1>All set 🎉</h1>
     <p>Your agent is starting. Watch the terminal: it prints your private links in a minute.<br>
     Then say hi to your bot on Telegram.</p></div>`;

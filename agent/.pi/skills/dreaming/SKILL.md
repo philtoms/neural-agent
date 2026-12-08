@@ -16,7 +16,7 @@ person while dreaming.
    you need it.
 2. **Read what the person said** since the last dream (the time is in your task):
 
-       python3 .claude/skills/dreaming/transcripts.py messages <SINCE>
+       python3 .pi/skills/dreaming/transcripts.py messages <SINCE>
 
 3. **For each message that tells you something lasting** (a fact about them, a
    preference, a standing order, a correction, a decision, an ongoing project):
@@ -25,7 +25,7 @@ person while dreaming.
    - If a message is unclear on its own ("yes", "the second one"), see what it
      answered:
 
-         python3 .claude/skills/dreaming/transcripts.py context <REF>
+         python3 .pi/skills/dreaming/transcripts.py context <REF>
 
 4. **Change memory with small edits.**
    - Already there and still true: leave it.

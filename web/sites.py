@@ -3,13 +3,13 @@ button for talking to the agent about that page.
 
     uv run python -m web.sites
 
-In Docker the port isn't published: the `tailscale` service serves it at
+In its container the port isn't published: the `tailscale` service serves it at
 https://agent.<your-tailnet>.ts.net, so only your own devices can open it.
 
 Site chat: every HTML page gets a chat widget (we add it as we serve the
 page, so the agent doesn't have to). It's a conversation of its own, separate
 from your main chat: the agent can answer questions about the page, look
-things up, and change the page when you ask. Pick Sonnet or Opus in the widget.
+things up, and change the page when you ask. Pick the fast or heavy model in the widget.
 """
 import functools
 import html as html_lib
@@ -38,15 +38,16 @@ MAX_BODY = 1_000_000                        # one saved entry, in bytes
 MAX_UPLOAD = 100_000_000                    # a request to a site's own server
 HOP_BY_HOP = {"connection", "keep-alive", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"}
 APPEND = threading.Lock()
-HOST = os.environ.get("SITES_HOST", "127.0.0.1")  # 0.0.0.0 inside Docker; compose publishes it on 127.0.0.1
+HOST = os.environ.get("SITES_HOST", "127.0.0.1")  # 0.0.0.0 in its container; ./setup serves it on 127.0.0.1
 
 WIDGET = (Path(__file__).parent / "site_chat.js").read_text()
 SDK = (Path(__file__).parent / "site_sdk.js").read_text()  # window.site: save, load, notify
 MAP = (Path(__file__).parent / "site_map.js").read_text()  # the sitemap: search every site from any page
-CHAT_TOOLS = "Read,Edit,Write,Grep,Glob,WebSearch,WebFetch"  # no shell
-# Paths as the runner sees them: a site chat must not touch memory or instructions.
-KEEP_OUT = [f"{tool}(/{WORKSPACE}/{path})" for tool in ("Edit", "Write")
-            for path in ("memory/**", "CLAUDE.md")]
+CHAT_TOOLS = "read,edit,write,grep,find,web_fetch,web_search"  # no shell, no subagent
+# pi process variables (PI_HARNESS_KEEP_OUT) the approvals extension enforces:
+# a site chat must not touch memory or instructions.
+KEEP_OUT = ",".join(f"{tool}:{WORKSPACE}/{path}" for tool in ("edit", "write")
+                    for path in ("memory/**", "AGENTS.md"))
 CHAT_PROMPT = """\
 You're chatting with the person about one of their private web pages, which \
 you (their assistant) made. This is a side conversation, separate from their \
@@ -54,7 +55,7 @@ main chat. Answer questions about the page, look things up on the web, and \
 change the page when they ask (including its folder or keywords meta tags): make small edits to the files in its folder, \
 and never touch anything outside that folder. Pages have window.site \
 (save/load entries, get/set shared state, notify to wake the main agent): see \
-.claude/skills/sites/SKILL.md if a change needs it. After a change, say in a \
+.pi/skills/sites/SKILL.md if a change needs it. After a change, say in a \
 sentence what you changed: they get a button to reload the page. Keep answers \
 short and conversational, like chat messages."""
 chats = {}  # chat id (given to the browser) -> {"session", "model", "history"}
@@ -62,17 +63,14 @@ chats = {}  # chat id (given to the browser) -> {"session", "model", "history"}
 
 def status(event):
     """A short line about what the agent is doing, from a tool call."""
-    if event["type"] != "assistant":
+    if event["type"] != "tool_execution_start":
         return None
-    for block in event["message"]["content"]:
-        if block.get("type") != "tool_use":
-            continue
-        name, args = block["name"], block["input"]
-        file = Path(args.get("file_path", "")).name
-        return {"Read": f"Reading {file}", "Edit": f"Editing {file}", "Write": f"Writing {file}",
-                "Grep": "Searching the page", "Glob": "Looking at the files",
-                "WebSearch": f"Searching the web: {args.get('query', '')}",
-                "WebFetch": f"Opening {args.get('url', '')}"}.get(name, f"Using {name}")
+    name, args = event["toolName"], event.get("args") or {}
+    file = Path(args.get("path", "")).name
+    return {"read": f"Reading {file}", "edit": f"Editing {file}", "write": f"Writing {file}",
+            "grep": "Searching the page", "find": "Looking at the files", "ls": "Listing the files",
+            "web_search": f"Searching the web: {args.get('query', '')}",
+            "web_fetch": f"Opening {args.get('url', '')}"}.get(name, f"Using {name}")
 
 
 def meta(html, name):
@@ -353,7 +351,8 @@ class Sites(http.server.SimpleHTTPRequestHandler):
         if self.path != "/_chat":
             return self.saved_data() or self.notify() or self.backend() or self.send_error(404)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        model = "opus" if body.get("model") == "opus" else "sonnet"
+        # The site widget asks for 'heavy' (or the old 'opus') for big pages; the rest is fast.
+        model = "heavy" if body.get("model") in ("opus", "heavy") else "fast"
         site = body["page"].strip("/").split("/")[0]
         folder = SITES / site
         if not site or site.startswith(".") or not folder.is_dir():
@@ -383,8 +382,7 @@ class Sites(http.server.SimpleHTTPRequestHandler):
         before = last_change(folder)
         try:
             result = run_agent(prompt, chat["session"], model=model, tools=CHAT_TOOLS,
-                               system=CHAT_PROMPT, harness=False,
-                               extra=["--disallowedTools", *KEEP_OUT],
+                               system=CHAT_PROMPT, harness=False, env={"PI_HARNESS_KEEP_OUT": KEEP_OUT},
                                on_event=lambda e: (line := status(e)) and send({"status": line}))
             chat["session"] = result["session_id"]
             chat["history"].append((body["message"], result["text"]))

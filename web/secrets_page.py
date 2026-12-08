@@ -4,7 +4,7 @@ sites, on its own port, so no page the agent writes can reach it.
 
     uv run python -m web.secrets_page
 
-In Docker the `tailscale` service serves it at https://agent.<your-tailnet>.ts.net:8443.
+In its container the `tailscale` service serves it at https://agent.<your-tailnet>.ts.net:8443.
 
 It never shows a value, only which secrets exist. The agent asks for missing
 ones with a link like /?ask=FLY_API_TOKEN, and uses them through `with-secrets`.

@@ -1,12 +1,13 @@
 """The harness's MCP server: tools that let the agent act on the harness itself.
-A service of its own: the agent reaches it over HTTP (see mcp_config in
-agent.py), and only this side touches the database.
+A service of its own: the agent reaches it over HTTP (see the mcp.json the
+runner writes in agent.py), and only this side touches the database.
 
     send_message                            talk to the person mid-turn
     set_followup / create_schedule           wake yourself up later, once or repeatedly
     list_timers / cancel_timer               see and cancel both
     check_for_update / request_update        update the harness itself (bin/update)
-    approve                                  Claude Code asks it before anything not allowed
+    approve                                  the approvals extension calls it before
+                                             anything on the ask list
 """
 import asyncio
 import json
@@ -42,15 +43,16 @@ def send_message(text: str) -> str:
 
 @server.tool()
 def set_followup(prompt: str, in_minutes: float | None = None, at: str | None = None,
-                 model: str = "sonnet") -> str:
+                 model: str = "fast") -> str:
     """Wake yourself up later. When the timer fires, a new session of you
     starts with `prompt` as its task, and it remembers nothing of this
     conversation: write the prompt so it makes sense on its own (who, what,
     why, any links). Give either in_minutes, or at as a local time like
-    '2026-11-26 18:00'. model: 'sonnet' (default: checks, reminders, monitoring)
-    or 'opus' (research, writing, coding)."""
-    if model not in ("sonnet", "opus"):
-        return "error: model is 'sonnet' or 'opus'"
+    '2026-11-26 18:00'. model: 'fast' (default: checks, reminders, monitoring),
+    'heavy' (research, writing, coding) or 'mini' (quick small jobs)."""
+    model = {"sonnet": "fast", "opus": "heavy"}.get(model, model)
+    if model not in ("fast", "heavy", "mini"):
+        return "error: model is 'fast', 'heavy' or 'mini'"
     if at:
         due = datetime.fromisoformat(at).astimezone(timezone.utc)  # naive = local time
     elif in_minutes is not None:
@@ -65,15 +67,16 @@ def set_followup(prompt: str, in_minutes: float | None = None, at: str | None = 
 
 
 @server.tool()
-def create_schedule(cron: str, prompt: str, model: str = "sonnet") -> str:
+def create_schedule(cron: str, prompt: str, model: str = "fast") -> str:
     """Run `prompt` repeatedly, on a cron schedule in the person's local time,
     e.g. '0 8 * * *' for every day at 8:00, '0 9 * * 1' for Mondays at 9:00.
     Each run is a new session of you that remembers nothing else, so write the
     prompt to stand on its own. Runs are silent unless you use send_message.
-    model: 'sonnet' (default: checks, digests, monitoring) or 'opus' (research,
-    writing, coding)."""
-    if model not in ("sonnet", "opus"):
-        return "error: model is 'sonnet' or 'opus'"
+    model: 'fast' (default: checks, digests, monitoring), 'heavy' (research,
+    writing, coding) or 'mini' (quick small jobs)."""
+    model = {"sonnet": "fast", "opus": "heavy"}.get(model, model)
+    if model not in ("fast", "heavy", "mini"):
+        return "error: model is 'fast', 'heavy' or 'mini'"
     if not croniter.is_valid(cron):
         return f"error: {cron!r} is not a valid cron expression"
     db = connect()
@@ -138,7 +141,7 @@ def request_update() -> str:
 
 def describe(tool_name, tool_input):
     """What the agent wants to do, in a form a person can judge quickly."""
-    if tool_name == "Bash":
+    if tool_name == "bash":
         why = f"\n\n({tool_input['description']})" if tool_input.get("description") else ""
         return f"run a command:\n\n{tool_input['command']}{why}"
     return f"use {tool_name}:\n\n{json.dumps(tool_input, indent=1)[:1500]}"
@@ -146,10 +149,10 @@ def describe(tool_name, tool_input):
 
 @server.tool()
 async def approve(tool_name: str, input: dict, tool_use_id: str | None = None) -> dict:
-    """The harness's permission check. Claude Code calls this itself whenever
-    you try something that isn't allowed by default; don't call it yourself."""
-    # Claude Code waits on this call (--permission-prompt-tool in agent.py).
-    # We ask the person through their channel, and wait for their answer.
+    """The harness's permission check. The approvals extension (in agent/.pi)
+    calls this whenever you try something on the ask list; don't call it yourself."""
+    # The extension waits on this call. We ask the person through their
+    # channel, and wait for their answer.
     db = connect()
     approval = db.execute("INSERT INTO approvals (channel, request) VALUES (?, ?) RETURNING id",
                           (last_channel(db), describe(tool_name, input))).fetchone()
@@ -168,5 +171,5 @@ async def approve(tool_name: str, input: dict, tool_use_id: str | None = None) -
 
 
 if __name__ == "__main__":
-    # 0.0.0.0 in Docker, so the runner container can reach it (never published to the host).
+    # 0.0.0.0 in its container, so the runner can reach it (never published to the host).
     server.run("streamable-http", host=os.environ.get("MCP_HOST", "127.0.0.1"), port=8001)

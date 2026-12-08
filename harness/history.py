@@ -27,7 +27,7 @@ def mask(text):
 
 
 def log(where, message, reply):
-    """Append one exchange. where: 'telegram', 'cli', 'site chat: <site> · opus'..."""
+    """Append one exchange. where: 'telegram', 'cli', 'site chat: <site> · heavy'..."""
     now = datetime.now()
     HISTORY.mkdir(parents=True, exist_ok=True)
     entry = f"\n## {now:%H:%M} · {where}\n\n**You:** {message}\n\n**Agent:** {reply}\n"

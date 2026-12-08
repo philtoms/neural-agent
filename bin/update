@@ -9,8 +9,8 @@
 #                           scheduler sends you as a chat message.
 set -uo pipefail
 cd "$(dirname "$0")/.."
-# launchd and systemd start jobs with a bare PATH: add where Docker lives.
-export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/Applications/Docker.app/Contents/Resources/bin"
+# launchd and systemd start jobs with a bare PATH: add where podman lives.
+export PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/opt/homebrew/opt/podman/bin"
 mkdir -p updates
 
 if [ "${1:-}" = "--requested" ]; then

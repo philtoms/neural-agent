@@ -1,6 +1,6 @@
 """Committing: every hour, if anything in agent/ changed, a fresh agent reviews
 the changes and commits them with a good message (the committing skill, in
-agent/.claude/skills/committing). Then the harness pushes the history to
+agent/.pi/skills/committing). Then the harness pushes the history to
 GitHub as a backup.
 
     uv run python -m harness.commit     # by hand

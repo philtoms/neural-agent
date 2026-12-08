@@ -11,7 +11,7 @@ CREATE TABLE IF NOT EXISTS events (
     id         INTEGER PRIMARY KEY,
     source     TEXT NOT NULL,                 -- who woke the agent: 'cli', 'telegram', 'timer', 'site'
     text       TEXT NOT NULL,
-    model      TEXT,                          -- set by a timer: 'sonnet' | 'opus' (chat: always sonnet)
+    model      TEXT,                          -- set by a timer: a model role like 'fast' (chat: always fast)
     status     TEXT NOT NULL DEFAULT 'pending',  -- pending -> processing -> done | failed
     reply      TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -34,7 +34,7 @@ CREATE TABLE IF NOT EXISTS timers (
     prompt     TEXT NOT NULL,                 -- what the agent should do when it fires
     due_at     TEXT NOT NULL,                 -- UTC, same format as CURRENT_TIMESTAMP
     cron       TEXT,                          -- set for a schedule: '0 8 * * *' (local time)
-    model      TEXT NOT NULL DEFAULT 'sonnet',  -- which model runs it: 'sonnet' | 'opus'
+    model      TEXT NOT NULL DEFAULT 'fast',  -- which model runs it: a model role like 'fast'
     status     TEXT NOT NULL DEFAULT 'pending',  -- pending -> fired | cancelled (a schedule stays pending)
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );

@@ -125,7 +125,7 @@ def check():
 
 
 def supervise():
-    # No orphans when the runner stops: on exit, and on the SIGTERM docker stop sends.
+    # No orphans when the runner stops: on exit, and on the SIGTERM podman stop sends.
     atexit.register(lambda: [stop(site) for site in list(running)])
     signal.signal(signal.SIGTERM, lambda *_: exit(0))
     def loop():

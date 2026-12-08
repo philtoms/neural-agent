@@ -8,7 +8,8 @@ the person across sessions.
 - `memory/index.md`: one line per note, pointing to a file in `memory/notes/`.
 - `memory/notes/<topic>.md`: the details. Read a note when the index says it's relevant.
 
-The first two are loaded below at the start of every session. Keep them short:
+The first two are loaded into your context at the start of every session (by the
+memory extension). Keep them short:
 everything in them costs tokens in every future session.
 
 Save something when the person asks you to remember it, or when it's clearly
@@ -22,9 +23,6 @@ wrong, fix it.
 written by the harness: the person's messages and your replies, in chat and in
 site chats, and every message a scheduled job sent them ("sent by a scheduled
 job"). When they refer to something you don't remember, grep it. It's read-only.
-
-@memory/instructions.md
-@memory/index.md
 
 ## Installing tools
 This container is your sandbox: install what you need. Put tools in ~/.local/bin

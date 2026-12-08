@@ -3,6 +3,11 @@
 # leftover token variables in the calling shell (compose lets the shell win).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-unset CLAUDE_CODE_OAUTH_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TS_AUTHKEY TS_HOSTNAME
-docker compose up -d --build --force-recreate
-docker compose ps --format '{{.Service}}  {{.Status}}'
+unset ZAI_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TS_AUTHKEY TS_HOSTNAME
+podman compose up -d --build --force-recreate
+# A provider-independent status line: whatever compose provider podman picked,
+# the containers carry the compose project label.
+NAME=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1)
+NAME=${NAME:-neural-agent}
+podman ps --format 'table {{.Names}}\t{{.Status}}' \
+  --filter "label=com.docker.compose.project=$NAME"

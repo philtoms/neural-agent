@@ -12,7 +12,7 @@ few commands and paste a few keys.
 
 | | What for | Cost |
 |---|---|---|
-| **Claude** (Pro or Max) | the brain | your subscription |
+| **z.ai** | the brain (an API key for GLM) | pay per use, pennies |
 | **Telegram** on your phone | how you talk to it | free |
 | **Tailscale** | so its pages open only on your devices | free |
 | **GitHub** | backups (optional, can be done later) | free |
@@ -25,14 +25,16 @@ the same account: https://tailscale.com/download
 
 Works on macOS, Linux and Windows.
 
-1. **Install Docker Desktop** from https://www.docker.com/products/docker-desktop/
-   and open it (wait until it says it's running). On Linux you can install
-   Docker Engine instead: `curl -fsSL https://get.docker.com | sh`, then
-   `sudo usermod -aG docker $USER` and log out and back in.
+1. **Install podman** (rootless — no daemon, no admin rights needed after install):
+
+   - macOS: install [Podman Desktop](https://podman-desktop.io), or run
+     `brew install podman podman-compose` and then `podman machine init && podman machine start`.
+   - Linux (Ubuntu/Debian): `sudo apt install -y podman podman-compose`
+   - Linux (Fedora): `sudo dnf install -y podman podman-compose`
 2. **Open a terminal.** macOS: the Terminal app. Linux: your usual terminal.
    Windows: install WSL once (in PowerShell: `wsl --install`, then restart),
-   open **Ubuntu** from the Start menu, and in Docker Desktop's settings turn
-   on Resources, WSL integration, Ubuntu. Run everything below in Ubuntu.
+   open **Ubuntu** from the Start menu, and run everything below in Ubuntu
+   (podman runs inside WSL, like any Linux app).
 3. **Install it.** Paste:
 
        curl -fsSL https://raw.githubusercontent.com/avbiswas/neural-agent/main/install.sh | bash
@@ -47,7 +49,8 @@ Works on macOS, Linux and Windows.
    Or just tell your agent "update": it can check what's new, update itself,
    and messages you when it's back. (`bin/update` in the folder does the same.)
 
-The agent runs while your computer is awake and Docker is running.
+The agent runs while your computer is awake and podman is running (on macOS,
+while the podman machine is up).
 
 ## Option B: run it on a server (always on)
 
@@ -60,9 +63,11 @@ The agent runs while your computer is awake and Docker is running.
 
        ssh -L 8090:localhost:8090 root@<SERVER-IP>
 
-3. **Install Docker and download the agent:**
+3. **Install podman and download the agent** (all of it rootless — no root
+   needed after this):
 
-       curl -fsSL https://get.docker.com | sh
+       sudo apt install -y podman podman-compose   # Fedora: sudo dnf install -y podman podman-compose
+       sudo loginctl enable-linger $USER           # keep your agent running after you log out
        git clone https://github.com/avbiswas/neural-agent.git
        cd neural-agent
 
@@ -76,8 +81,11 @@ The agent runs while your computer is awake and Docker is running.
 
 Each answer is checked right away, so a typo can't slip through.
 
-1. **Claude login.** Setup shows a link: open it, log in to Claude, paste the
-   code back. Then paste the token it prints (starts with `sk-ant-oat`).
+1. **Model keys.** Paste your z.ai API key (create one at https://z.ai, API
+   Keys). Setup checks it with a tiny model call. Optionally add a Tavily key
+   (https://tavily.com, for web search) and the base URLs and keys of two more
+   OpenAI-compatible providers — the heavy model for research and coding, and
+   a small one for quick jobs.
 2. **Telegram.** On Telegram, open **@BotFather**, send `/newbot`, choose a
    name and a username ending in `bot`. Paste the token it gives you. Then
    send your new bot a message ("hi"): setup spots it, and from then on your
@@ -124,10 +132,10 @@ When setup finishes, it prints your agent's private links:
 
 - **Change anything:** run `./setup` again. It keeps what's set unless you
   replace it.
-- **Stop / start:** `docker compose down` / `docker compose up -d` (in the
+- **Stop / start:** `podman compose down` / `podman compose up -d` (in the
   `neural-agent` folder).
-- **Something's off:** `docker compose logs -f worker` shows what the agent is
-  doing; `docker compose logs telegram` shows the chat side.
+- **Something's off:** `podman compose logs -f worker` shows what the agent is
+  doing; `podman compose logs telegram` shows the chat side.
 - **Give it an API key** (say, to read your Fly logs): it asks you, with a link
   to your secrets page.
 - **In Tailscale's admin console**, find the device called `agent` and choose

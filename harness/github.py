@@ -165,7 +165,7 @@ class Setup(http.server.BaseHTTPRequestHandler):
 
 def serve():
     """Run the setup page until the app is installed."""
-    host = os.environ.get("SETUP_HOST", "127.0.0.1")  # 0.0.0.0 inside Docker
+    host = os.environ.get("SETUP_HOST", "127.0.0.1")  # 0.0.0.0 inside the setup container
     http.server.HTTPServer((host, PORT), Setup).serve_forever()
 
 

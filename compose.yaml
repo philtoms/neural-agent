@@ -1,9 +1,11 @@
 # The whole agent. Set it up and start it with ./setup (it asks for what's
-# needed and writes .env); after that, `docker compose up -d` starts it.
+# needed and writes .env); after that, `podman compose up -d` starts it.
+# Runs on rootless podman (no daemon, no root); docker compose works too.
 #
 # Secrets come from .env next to this file, and each service gets only the
 # ones it needs. Nothing is published to the internet: the `tailscale` service
 # serves the sites and the secrets page on your private Tailscale network.
+# Bind mounts carry the SELinux :Z label, so they also work on Fedora/RHEL.
 
 x-harness: &harness           # settings shared by the harness services
   build: .
@@ -15,7 +17,7 @@ x-harness: &harness           # settings shared by the harness services
     - harness-data:/app/data  # harness.db and friends. The runner never sees it.
 
 services:
-  # The agent. It gets the workspace and its own home, the Claude login, and
+  # The agent. It gets the workspace and its own home, your model keys, and
   # nothing else: no database, no Telegram token.
   runner:
     image: neural-agent
@@ -23,16 +25,25 @@ services:
     command: python -m harness.runner
     environment:
       RUNNER_HOST: 0.0.0.0
-      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+      TAVILY_API_KEY: ${TAVILY_API_KEY:-}
+      DEVU_BASE_URL: ${DEVU_BASE_URL:-}
+      DEVU_API_KEY: ${DEVU_API_KEY:-}
+      GUFU_BASE_URL: ${GUFU_BASE_URL:-}
+      GUFU_API_KEY: ${GUFU_API_KEY:-}
+      MODEL_FAST: ${MODEL_FAST:-}
+      MODEL_HEAVY: ${MODEL_HEAVY:-}
+      MODEL_MINI: ${MODEL_MINI:-}
+      MCP_URL: http://mcp:8001/mcp       # send_message, timers, approvals
       SITES_URL: ${SITES_URL:-http://127.0.0.1:8080}
       SECRETS_URL: ${SECRETS_URL:-http://127.0.0.1:8081}
       SITES_API: http://sites:8080   # site backends call the sites server here (_notify, _data)
       TZ: ${TZ:-UTC}
     volumes:
-      - ./agent:/app/agent
-      # Read-only: its permissions (settings.json) and skill scripts. Otherwise
-      # the agent could allow itself anything, or rewrite an allowed script.
-      # - ./agent/.claude:/app/agent/.claude:ro   # off: the agent may edit its own settings
+      - ./agent:/app/agent:Z
+      # Read-only: its extensions (approvals) and skill scripts. Otherwise the
+      # agent could allow itself anything, or rewrite an allowed script.
+      # - ./agent/.pi:/app/agent/.pi:ro   # off: the agent may edit its own rules
       - agent-home:/app/data/agent-home
       - workspace-git:/app/data/workspace.git     # the workspace's git history
       - agent-secrets:/run/agent-secrets:ro       # your keys, used through with-secrets
@@ -47,7 +58,7 @@ services:
       MCP_URL: http://mcp:8001/mcp
     volumes:
       - harness-data:/app/data  # also holds the GitHub app's key (data/github-app.json)
-      - ./agent:/app/agent    # to read memory sizes after a dream
+      - ./agent:/app/agent:Z    # to read memory sizes after a dream
       - chat-history:/app/agent/history           # writes and backs up the conversation log
       - agent-secrets:/run/agent-secrets:ro       # to mask secrets in the log
       - workspace-git:/app/data/workspace.git:ro  # to commit-check and back up the history
@@ -60,15 +71,15 @@ services:
       MCP_HOST: 0.0.0.0
     volumes:
       - harness-data:/app/data
-      - ./updates:/app/updates    # update requests for the job on your computer (bin/install-updater)
+      - ./updates:/app/updates:Z  # update requests for the job on your computer (bin/install-updater)
 
   scheduler:
     <<: *harness
     command: python -m harness.scheduler
     volumes:
       - harness-data:/app/data
-      - ./agent/sites-data:/app/agent/sites-data  # pages' "new entry" markers
-      - ./updates:/app/updates                    # an update's result, to send you
+      - ./agent/sites-data:/app/agent/sites-data:Z  # pages' "new entry" markers
+      - ./updates:/app/updates:Z                    # an update's result, to send you
 
   telegram:
     <<: *harness
@@ -79,7 +90,7 @@ services:
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
     volumes:
       - harness-data:/app/data
-      - ./agent/uploads:/app/agent/uploads   # files you send go here, for the agent to read
+      - ./agent/uploads:/app/agent/uploads:Z  # files you send go here, for the agent to read
 
   console:
     <<: *harness
@@ -94,8 +105,8 @@ services:
       RUNNER: runner:9000   # site chats run in the runner, like everything the agent does
       TZ: ${TZ:-UTC}        # local times in the conversation log
     volumes:
-      - ./agent/sites:/app/agent/sites:ro
-      - ./agent/sites-data:/app/agent/sites-data  # what pages save; the backends' ports
+      - ./agent/sites:/app/agent/sites:ro,Z
+      - ./agent/sites-data:/app/agent/sites-data:Z  # what pages save; the backends' ports
       - chat-history:/app/agent/history           # site chats go in the conversation log
       - agent-secrets:/run/agent-secrets:ro       # to mask secrets in the log
 
@@ -124,7 +135,7 @@ services:
       TS_SERVE_CONFIG: /config/serve.json
     volumes:
       - tailscale-state:/var/lib/tailscale
-      - ./config/tailscale-serve.json:/config/serve.json:ro
+      - ./config/tailscale-serve.json:/config/serve.json:ro,Z
 
   # ./setup runs this: the questions, then .env. Not started by `up`.
   setup:
@@ -137,11 +148,12 @@ services:
       <<: *harness-env
       SETUP_HOST: 0.0.0.0
       SETUP_PORT: ${SETUP_PORT:-8090}  # the port your browser uses (./setup picks a free one)
+      HOST_TZ: ${HOST_TZ:-UTC}         # your computer's zone, as the suggested answer
     ports:
       - 127.0.0.1:${SETUP_PORT:-8090}:8090   # the web version, and the GitHub step
     volumes:
       - harness-data:/app/data    # the GitHub app's key goes here
-      - .:/project
+      - .:/project:Z
 
 volumes:
   harness-data:

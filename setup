@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Set up your agent and start it. All you need is Docker.
+# Set up your agent and start it. All you need is rootless podman.
 #
 #   ./setup          answer a few questions here in the terminal
 #   ./setup --web    the same, as a page in your browser
@@ -10,12 +10,26 @@ cd "$(dirname "$0")"
 
 # .env is the one place for these: values left over in your shell (say, from an
 # earlier manual setup) would otherwise win over it.
-unset CLAUDE_CODE_OAUTH_TOKEN TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TS_AUTHKEY TS_HOSTNAME \
-      SITES_URL SECRETS_URL COMPOSE_PROJECT_NAME SETUP_PORT TZ
+unset ZAI_API_KEY TELEGRAM_BOT_TOKEN TELEGRAM_CHAT_ID TS_AUTHKEY TS_HOSTNAME \
+      SITES_URL SECRETS_URL COMPOSE_PROJECT_NAME SETUP_PORT TZ HOST_TZ
 
-if ! docker info >/dev/null 2>&1; then
-  echo "Docker isn't running. On a desktop, open Docker Desktop. On a server, install it with:"
-  echo "  curl -fsSL https://get.docker.com | sh"
+if ! podman info >/dev/null 2>&1; then
+  echo "Podman isn't installed or isn't running. Install it, then run ./setup again:"
+  echo "  macOS:         brew install podman podman-compose, then: podman machine start"
+  echo "                 (or install Podman Desktop, which does both)"
+  echo "  Debian/Ubuntu: sudo apt install -y podman podman-compose"
+  echo "  Fedora:        sudo dnf install -y podman podman-compose"
+  echo "  Windows:       install WSL once (PowerShell: wsl --install), open Ubuntu,"
+  echo "                 and run the Debian/Ubuntu line there"
+  echo "Podman runs rootless: no daemon, no sudo group — the agent is just your own processes."
+  exit 1
+fi
+if ! podman compose version >/dev/null 2>&1; then
+  echo "Podman is here, but it has no compose provider. Install podman-compose:"
+  echo "  macOS:         brew install podman-compose"
+  echo "  Debian/Ubuntu: sudo apt install -y podman-compose"
+  echo "  Fedora:        sudo dnf install -y podman-compose"
+  echo "(docker compose v2 works too: podman compose uses whichever it finds.)"
   exit 1
 fi
 
@@ -24,11 +38,11 @@ HOST_TZ=$(readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##' || true)
 [ -n "$HOST_TZ" ] || HOST_TZ=$(cat /etc/timezone 2>/dev/null || echo UTC)
 
 # A name of its own for this copy, so two people's agents can share a server:
-# Docker names containers and volumes after it. Kept in .env once chosen.
+# podman names containers and volumes after it. Kept in .env once chosen.
 if ! grep -q '^COMPOSE_PROJECT_NAME=' .env 2>/dev/null; then
   base=$(basename "$PWD" | tr 'A-Z' 'a-z' | tr -cd 'a-z0-9_-'); name=$base; n=1
   while true; do
-    owner=$(docker ps -a --filter "label=com.docker.compose.project=$name" \
+    owner=$(podman ps -a --filter "label=com.docker.compose.project=$name" \
             --format '{{.Label "com.docker.compose.project.working_dir"}}' | head -1 || true)
     { [ -z "$owner" ] || [ "$owner" = "$PWD" ]; } && break
     n=$((n + 1)); name="$base-$n"   # taken by another copy on this machine
@@ -41,33 +55,41 @@ SETUP_PORT=8090
 while (echo >"/dev/tcp/127.0.0.1/$SETUP_PORT") 2>/dev/null; do SETUP_PORT=$((SETUP_PORT + 1)); done
 export SETUP_PORT
 
+export HOST_TZ   # the setup container reads it from compose (see compose.yaml)
+
 echo "Building your agent (the first time takes a few minutes)..."
-docker compose build --quiet
-docker compose stop telegram >/dev/null 2>&1 || true  # setup reads your first Telegram message itself
+podman compose build
+podman compose stop telegram >/dev/null 2>&1 || true  # setup reads your first Telegram message itself
 
-docker compose run --rm --service-ports -e HOST_TZ="$HOST_TZ" setup "$@"
+podman compose run --rm --service-ports setup "$@"
 
-docker compose up -d
+podman compose up -d
 echo "Waiting for your private address on Tailscale..."
 name=""
+project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | tail -1); project=${project:-neural-agent}
 for _ in $(seq 1 45); do
+  container=$(podman ps -q --filter "label=com.docker.compose.project=$project" \
+                     --filter "label=com.docker.compose.service=tailscale" | head -1)
+  [ -n "$container" ] || { sleep 2; continue; }
   # Only the agent's own entry, and only once its name is filled in.
-  name=$(docker compose exec -T tailscale tailscale status --json --peers=false 2>/dev/null \
+  name=$(podman exec "$container" tailscale status --json --peers=false 2>/dev/null \
          | sed -n 's/.*"DNSName": *"\([^"][^"]*\)\.".*/\1/p' | head -n1 || true)
   [ -n "$name" ] && break
   sleep 2
 done
 if [ -z "$name" ]; then
-  if docker compose logs tailscale 2>&1 | grep "invalid key" >/dev/null; then
+  if podman logs "$(podman ps -q --filter "label=com.docker.compose.project=$project" \
+                           --filter "label=com.docker.compose.service=tailscale" | head -1)" 2>&1 \
+     | grep "invalid key" >/dev/null; then
     echo "Tailscale rejected your key: it was cut short, already used, or expired."
     echo "Generate a new one and run ./setup again. At the Tailscale step, replace the old key with the new one."
   else
-    echo "Tailscale didn't come up. See why with: docker compose logs tailscale"
+    echo "Tailscale didn't come up. See why with: podman compose logs tailscale"
   fi
   exit 1
 fi
-docker compose run --rm -T setup --urls "https://$name" >/dev/null
-docker compose up -d >/dev/null 2>&1   # so the agent knows its addresses
+podman compose run --rm setup --urls "https://$name" >/dev/null
+podman compose up -d >/dev/null 2>&1   # so the agent knows its addresses
 
 bin/install-updater || echo "(Skipped: the agent can't update itself here. Update with bin/update.)"
 
@@ -80,7 +102,7 @@ cat <<DONE
   Secrets:           https://$name:8443
   (both open only on devices signed in to your Tailscale)
 
-  Logs:   docker compose logs -f worker
-  Stop:   docker compose down        Start again:  docker compose up -d
+  Logs:   podman compose logs -f worker
+  Stop:   podman compose down        Start again:  podman compose up -d
   Update: bin/update  (or ask your agent to "update")
 DONE

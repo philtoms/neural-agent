@@ -1,6 +1,6 @@
 """Dreaming: a separate run that reviews what the person said since the last
 dream and updates memory/ to match. The strategy is in the dreaming skill
-(agent/.claude/skills/dreaming); this file only starts the run.
+(agent/.pi/skills/dreaming); this file only starts the run.
 
     uv run python -m harness.dream      # by hand
     /dream                    # from chat; also runs nightly (see scheduler.py)
@@ -11,7 +11,7 @@ from harness.agent import MEMORY, ROOT, run_agent
 
 LAST_DREAM = ROOT / "data" / "last-dream"  # when the last dream started (UTC)
 
-# The two memory files loaded into every session (see agent/CLAUDE.md). Every
+# The two memory files loaded into every session (see agent/AGENTS.md). Every
 # character in them is paid for on every run, so they get a size limit.
 LIMITS = {"instructions.md": 2000, "index.md": 3000}  # characters, ~4 per token
 
@@ -31,9 +31,9 @@ def dream():
     started = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     # A fresh session every time: a dream works from the transcripts and the
     # memory files, not from anything it remembers.
-    # Opus: deciding what's worth remembering is the careful part.
+    # The heavy model: deciding what's worth remembering is the careful part.
     result = run_agent(f"Time to dream. Use the dreaming skill to review what the "
-                       f"person said since {since} and update memory/ to match.", model="opus")
+                       f"person said since {since} and update memory/ to match.", model="heavy")
     LAST_DREAM.write_text(started)  # only after a dream that finished
 
     # The harness checks the agent's work: if the always-loaded files grew too
@@ -47,7 +47,7 @@ def dream():
             "detailed or rarely needed orders out of instructions.md into a note "
             "(with a line in index.md), merge notes on related topics into one, and "
             "shorten index lines. Don't lose information, move it. Finish with a "
-            "short summary of what you changed.", result["session_id"], model="opus")
+            "short summary of what you changed.", result["session_id"], model="heavy")
         result["text"] += "\n\nCleanup: " + cleanup["text"]
         result["cost_usd"] += cleanup["cost_usd"]
         if oversized():

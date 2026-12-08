@@ -1,6 +1,7 @@
-"""The only engine-specific code. To use Codex (or anything else), rewrite
-run_agent(): run a prompt, optionally resume a session, return text + session id.
-(Steering is optional: an engine that can't do it just never calls more_messages.)"""
+"""The only engine-specific code: the agent runs on pi (pi.dev), driven in RPC
+mode. To use something else, rewrite run_agent(): run a prompt, optionally
+resume a session, return text + session id. (Steering is optional: an engine
+that can't do it just never sends mid-turn messages.)"""
 import json
 import os
 import queue
@@ -12,9 +13,10 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).parents[1]           # the repo
-AGENT_HOME = ROOT / "data" / "agent-home"   # the agent's own $HOME (and ~/.claude)
+AGENT_HOME = ROOT / "data" / "agent-home"   # the agent's own $HOME
+PI_DIR = AGENT_HOME / ".pi" / "agent"       # pi's config: settings, mcp.json, sessions
 WORKSPACE = ROOT / "agent"                  # where the agent works
-MEMORY = WORKSPACE / "memory"               # its memory across sessions (see agent/CLAUDE.md)
+MEMORY = WORKSPACE / "memory"               # its memory across sessions (see agent/AGENTS.md)
 # The workspace is a git repo, but its history lives here, outside agent/
 # (agent/ itself sits inside this project's repo). GIT_DIR points git at it.
 WORKSPACE_GIT = ROOT / "data" / "workspace.git"
@@ -24,13 +26,20 @@ WORKSPACE_GIT = ROOT / "data" / "workspace.git"
 RUNNER = os.environ.get("RUNNER", "127.0.0.1:9000")
 MCP_URL = os.environ.get("MCP_URL", "http://127.0.0.1:8001/mcp")
 
-# Only the built-in tools the agent needs. Leaving out Claude Code's own
-# scheduling/notification tools (CronCreate, ScheduleWakeup, PushNotification...)
-# matters: they only live inside one session, so they'd silently never fire.
-TOOLS = "Bash,Read,Edit,Write,Grep,Glob,WebSearch,WebFetch,Skill,ToolSearch,Task"
+# Model roles: what each job runs on. ./setup fills the keys in .env; MODEL_*
+# override the defaults. An explicit "provider/id" also works anywhere a role
+# name is accepted. Old timers may still say 'sonnet'/'opus': mapped below.
+DEFAULT_MODELS = {"fast": "zai/glm-5.3-flash",
+                  "heavy": "devu/halogen-qwen3.8-27b",
+                  "mini": "gufu/Inkling-2-Mini"}
+LEGACY_MODELS = {"sonnet": "fast", "opus": "heavy"}
 
-# Added on top of Claude Code's own system prompt. Only the last message of a
-# turn reaches the person (see `result`); everything before it stays internal.
+# Only the built-in and extension tools the agent needs. MCP tools (harness:
+# send_message, timers, approve) are always declared on top of these.
+TOOLS = "read,bash,edit,write,grep,find,ls,web_fetch,web_search,task"
+
+# Added on top of pi's own system prompt. Only the last message of a turn
+# reaches the person (see `result`); everything before it stays internal.
 APPEND_SYSTEM_PROMPT = """\
 You are a personal assistant that the person can reach at any time. You are not \
 running all the time: a harness wakes you up for each incoming message or event, \
@@ -64,12 +73,14 @@ waits for their answer. If they say no, don't try to get the same thing done \
 another way. Tell them what you couldn't do.
 
 You run on a fast model. Hand heavy work (research, coding, building sites or \
-complex HTML, multi-step plans) to the `opus` agent with the Task tool, and do \
-the same whenever the person asks for Opus. It doesn't see this chat: brief it \
-fully (the goal, what the person said, links, constraints). Before you hand \
-off, send a short heads-up with send_message. When it's done, pass its result \
-on. Answer everything else yourself. Timers can run on Opus too: set \
-model="opus" on set_followup or create_schedule when the job needs it."""
+complex HTML, multi-step plans) to the `task` tool: a fresh subagent on a \
+stronger model that does the work and reports back. Do the same whenever the \
+person asks for the stronger model. It doesn't see this chat: brief it fully \
+(the goal, what the person said, links, constraints). Before you hand off, send \
+a short heads-up with send_message. When it's done, pass its result on. Answer \
+everything else yourself. Timers can use a different model too: set \
+model="heavy" (or "mini") on set_followup or create_schedule when the job \
+needs it."""
 
 
 def read_env_file(*names):
@@ -87,14 +98,29 @@ def read_env_file(*names):
     return values
 
 
+def read_config():
+    return {**read_env_file(".env", ".envrc"), **{k: v for k, v in os.environ.items() if v}}
+
+
+def resolve_model(name, config=None):
+    """A role ('fast', 'heavy', 'mini') -> a provider/id for pi's --model.
+    Legacy role names from old timers still resolve. Anything else (an explicit
+    'provider/id') passes through."""
+    name = LEGACY_MODELS.get(name, name)
+    config = config or read_config()
+    for role, default in DEFAULT_MODELS.items():
+        if name == role:
+            return config.get(f"MODEL_{role.upper()}", default)
+    return name
+
+
 def agent_env():
     """A clean environment: nothing from your shell leaks in, and HOME points at
-    the agent's own home, so Claude Code ignores your plugins, skills, MCP, CLAUDE.md."""
-    config = {**read_env_file(".env", ".envrc"), **{k: v for k, v in os.environ.items() if v}}  # a blank variable doesn't hide .env
-    token = config.get("CLAUDE_CODE_OAUTH_TOKEN")
-    if not token:
-        raise RuntimeError("No CLAUDE_CODE_OAUTH_TOKEN. Run ./setup to add your Claude login")
-    return {
+    the agent's own home, so pi ignores your own extensions, skills and settings."""
+    config = read_config()
+    if not config.get("ZAI_API_KEY"):
+        raise RuntimeError("No ZAI_API_KEY. Run ./setup to add your model keys")
+    env = {
         # Tools the agent installs go in its own home (a volume), so they
         # survive restarts and image rebuilds without touching the Dockerfile.
         "PATH": f"{AGENT_HOME}/.local/bin:{AGENT_HOME}/.fly/bin:{os.environ['PATH']}",
@@ -104,13 +130,10 @@ def agent_env():
         "TERM": os.environ.get("TERM", "xterm-256color"),
         "TMPDIR": os.environ.get("TMPDIR", "/tmp"),
         "TZ": os.environ.get("TZ", "UTC"),          # the person's timezone, for "at 6pm"
-        "CLAUDE_CODE_OAUTH_TOKEN": token,          # subscription login via `claude setup-token`
-        "DISABLE_AUTOUPDATER": "1",                # don't install updates into the agent's home
-        "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",    # memory is ours to build, not Claude Code's
-        # Let background subagents run up to 30 min after a turn before
-        # stopping them (Claude Code's default is 10 min).
-        "CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS": "1800000",
-        "MCP_TOOL_TIMEOUT": "600000",              # let `approve` wait for the person (ms)
+        "ZAI_API_KEY": config["ZAI_API_KEY"],        # the everyday model's login
+        "PI_SKIP_VERSION_CHECK": "1",                # don't phone home for pi updates
+        # Where the approvals extension finds our MCP server (approve et al).
+        "MCP_URL": MCP_URL,
         # Where the agent's sites are reachable (the sites skill prints links with it).
         "SITES_URL": config.get("SITES_URL", "http://127.0.0.1:8080"),
         # The secrets page, for links when the agent needs a key (secrets skill).
@@ -120,6 +143,12 @@ def agent_env():
         "GIT_DIR": str(WORKSPACE_GIT),
         "GIT_WORK_TREE": str(WORKSPACE),
     }
+    # Optional keys and overrides: present only if the person set them.
+    for key in ("TAVILY_API_KEY", "DEVU_API_KEY", "DEVU_BASE_URL", "GUFU_API_KEY",
+                "GUFU_BASE_URL", "MODEL_FAST", "MODEL_HEAVY", "MODEL_MINI"):
+        if config.get(key):
+            env[key] = config[key]
+    return env
 
 
 def git(*args):
@@ -140,30 +169,46 @@ def prepare_repo():
     (WORKSPACE_GIT / "info" / "exclude").write_text(".env*\n*.key\nsecrets/\nhistory/\nuploads/\n")
 
 
-def mcp_config():
-    """Our MCP server (mcp_server.py), a separate service reached over HTTP.
-    Its tools show up to the agent as mcp__harness__<tool>."""
-    return {"mcpServers": {"harness": {"type": "http", "url": MCP_URL}}}
-
-
-def trust_workspace():
-    """Claude Code ignores a project's .claude/settings.json until you accept a
-    one-time "trust this folder" dialog. This is the agent's own home, so we
-    record that answer for it directly."""
-    path = AGENT_HOME / ".claude.json"
+def merge_json(path, update):
+    """Set some keys of a json file, keep the rest (the agent may have edited it)."""
     data = json.loads(path.read_text()) if path.exists() else {}
-    project = data.setdefault("projects", {}).setdefault(str(WORKSPACE), {})
-    if not project.get("hasTrustDialogAccepted"):
-        project["hasTrustDialogAccepted"] = True
-        path.write_text(json.dumps(data, indent=2))
+    data.update(update)
+    path.write_text(json.dumps(data, indent=2))
 
 
 def prepare_home():
-    """Runs in the runner before each turn: the agent's home and memory files."""
+    """Runs in the runner before each turn: the agent's home, pi's config, memory."""
     AGENT_HOME.mkdir(parents=True, exist_ok=True)
+    PI_DIR.mkdir(parents=True, exist_ok=True)
     WORKSPACE.mkdir(exist_ok=True)
-    trust_workspace()
     prepare_repo()
+    # The workspace is the agent's own, so its project resources (the .pi
+    # extensions and skills shipped in agent/) load without a dialog.
+    merge_json(PI_DIR / "settings.json", {"defaultProjectTrust": "always"})
+    # Our MCP server (mcp_server.py), reached over HTTP: send_message, timers,
+    # approve. Timeout 400s: approve can wait five minutes for the person.
+    merge_json(PI_DIR / "mcp.json", {"mcpServers": {"harness": {
+        "url": MCP_URL, "timeout": 400, "exposure": "direct",
+        "description": "Harness tools: message the person now, set follow-ups and "
+                       "schedules, list and cancel timers, check and request updates, "
+                       "and the approval check."}}})
+    # The extra model providers (devu, gufu), if the person configured them in
+    # .env. The key is read from the environment at request time, never stored.
+    config = read_config()
+    providers = {}
+    for provider, role in (("devu", "MODEL_HEAVY"), ("gufu", "MODEL_MINI")):
+        base = config.get(f"{provider.upper()}_BASE_URL")
+        if base:
+            model = resolve_model(config.get(role, DEFAULT_MODELS[{"devu": "heavy", "gufu": "mini"}[provider]]),
+                                  config).split("/", 1)[-1]
+            providers[provider] = {
+                "baseUrl": base, "api": "openai-completions",
+                "apiKey": f"${{{provider.upper()}_API_KEY}}",
+                "models": [{"id": model, "name": model, "reasoning": False, "input": ["text"],
+                            "contextWindow": 128000, "maxTokens": 16384,
+                            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]}
+    if providers:
+        merge_json(PI_DIR / "models.json", {"providers": providers})
     # Start with empty memory files the first time; the agent fills them in.
     (MEMORY / "notes").mkdir(parents=True, exist_ok=True)
     for name, heading in [("instructions.md", "# Standing orders"), ("index.md", "# Memory index")]:
@@ -171,111 +216,160 @@ def prepare_home():
             (MEMORY / name).write_text(heading + "\n")
 
 
-def run_agent(prompt, session_id=None, more_messages=lambda: [], model="sonnet",
-              tools=TOOLS, system=APPEND_SYSTEM_PROMPT, harness=True, extra=(), on_event=None):
-    """Run one turn on `model` ('sonnet' or 'opus'). session_id=None starts a
-    new session, otherwise resumes it (keep one model per session).
+def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
+              tools=TOOLS, system=APPEND_SYSTEM_PROMPT, harness=True, extra=(),
+              env=None, on_event=None):
+    """Run one turn on `model` (a role or provider/id). session_id=None starts
+    a new session, otherwise resumes it (keep one model per session).
     For site chats (web/sites.py): harness=False leaves out our MCP tools and
-    approvals, extra adds CLI arguments, and on_event sees every event live.
+    approval asks, extra adds CLI arguments, env sets process variables, and
+    on_event sees every pi record live (plus synthesized result events).
 
     Steering: while the turn runs we call more_messages() about once a second.
-    Any texts it returns are written to the running process, and Claude reads
+    Any texts it returns are queued into the running turn, and the model reads
     them at its next step, so the user can redirect a turn that's in progress."""
-    # stream-json in both directions: user messages go in on stdin as JSON
-    # lines, and events come out on stdout as JSON lines. The process lives
-    # until we close stdin.
-    command = ["-p", "--input-format", "stream-json",
-               "--output-format", "stream-json", "--verbose",
-               "--model", model, "--tools", tools,
-               "--append-system-prompt", system,
-               # Auto mode: a classifier lets ordinary commands run and blocks
-               # risky ones.
-               "--permission-mode", "auto"]
-    if harness:
-        # Our MCP tools, and approvals: writes to outside systems (the "ask"
-        # list in agent/.claude/settings.json) always go to the person,
-        # through our MCP server (approve in mcp_server.py).
-        command += ["--mcp-config", json.dumps(mcp_config()),
-                    "--permission-prompt-tool", "mcp__harness__approve"]
+    command = ["--mode", "rpc", "--model", resolve_model(model),
+               "--tools", tools, "--append-system-prompt", system]
+    overrides = {}
+    if not harness:
+        # Site chats: no harness MCP tools, and the approvals extension only
+        # enforces outright denies (no one is around to answer an ask).
+        command.append("--no-mcp")
+        overrides["PI_HARNESS_APPROVALS"] = "off"
     command += list(extra)
+    # pi resumes the session with this id in the workspace, or creates it.
     if session_id:
-        command += ["--resume", session_id]
-    # Claude runs in the runner container. We send it the arguments, and from
-    # then on the socket is claude's stdin (to it) and stdout (from it).
+        command += ["--session-id", session_id]
+    # pi runs in the runner container. We send the arguments (and any process
+    # variables) as one JSON line, and from then on the socket is pi's stdin
+    # (to it) and stdout (from it).
     host, port = RUNNER.split(":")
     sock = socket.create_connection((host, int(port)))
     stdin, stdout = sock.makefile("w"), sock.makefile("r")
-    stdin.write(json.dumps(command) + "\n")
+    stdin.write(json.dumps({"args": command, "env": overrides | (env or {})}) + "\n")
+    stdin.flush()
 
-    def send(text):
-        stdin.write(json.dumps({"type": "user",
-                                "message": {"role": "user", "content": text}}) + "\n")
-        stdin.flush()
-
-    # A background thread reads stdout, so the loop below can also check for
-    # new messages while Claude is busy.
-    lines = queue.Queue()
+    records = queue.Queue()
     def read_stdout():
         for line in iter(stdout.readline, ""):
-            lines.put(line)
-        lines.put(None)  # process exited
+            records.put(line)
+        records.put(None)  # process exited
     threading.Thread(target=read_stdout, daemon=True).start()
 
-    send(prompt)
-    # 30 minutes: enough for a long task handed to Opus (see agent/.claude/agents).
-    results, last_check, deadline, stdin_open = [], 0, time.time() + 1800, True
+    state = {"session_id": session_id, "streaming": False, "text": "", "closed": False, "error": None}
+    totals = {"input": 0, "output": 0, "cost": 0.0}
     context_tokens = 0  # size of the conversation at the latest model call
+    results = []
+    sent = {}  # request id -> its payload (to tell a steered prompt from a plain one)
+
+    request_id = 0
+    def request(payload):
+        nonlocal request_id
+        request_id += 1
+        rid = f"req-{request_id}"
+        sent[rid] = payload
+        stdin.write(json.dumps({"id": rid, **payload}) + "\n")
+        stdin.flush()
+        return rid
+
+    def send(text):
+        """One user message. Mid-turn it joins the running turn (steering);
+        otherwise it starts the next run of the same session."""
+        nonlocal prompt_id
+        if state["streaming"]:
+            prompt_id = request({"type": "prompt", "message": text, "streamingBehavior": "steer"})
+        else:
+            prompt_id = request({"type": "prompt", "message": text})
+
+    get_state_id = request({"type": "get_state"})
+    prompt_id = None
+    send(prompt)
+    last_check = time.time()
+    # 30 minutes: enough for a long task handed to the subagent (the task tool).
+    deadline = time.time() + 1800
     while True:
-        if stdin_open and time.time() - last_check >= 1:
-            for text in more_messages():
-                send(text)
-            last_check = time.time()
         if time.time() > deadline:
-            # Hang up, and the runner kills claude. shutdown() first: close()
-            # alone waits for the makefile() streams, so the runner never notices.
+            # Hang up, and the runner kills pi. shutdown() first: close() alone
+            # waits for the makefile() streams, so the runner never notices.
             sock.shutdown(socket.SHUT_RDWR)
             sock.close()
             raise RuntimeError("agent timed out")
+        # Steer on the clock, not when the event queue happens to be empty:
+        # pi streams deltas, so the queue can stay busy for minutes.
+        if time.time() - last_check >= 1:
+            last_check = time.time()
+            if prompt_id and not state["closed"]:
+                for text in more_messages():
+                    send(text)
         try:
-            line = lines.get(timeout=0.2)
+            line = records.get(timeout=0.2)
         except queue.Empty:
             continue
         if line is None:
             break
-        event = json.loads(line)
+        record = json.loads(line)
         if on_event:
-            on_event(event)
-        if event["type"] == "assistant" and event["message"].get("usage"):
-            u = event["message"]["usage"]
-            context_tokens = (u["input_tokens"] + u.get("cache_creation_input_tokens", 0)
-                              + u.get("cache_read_input_tokens", 0) + u["output_tokens"])
-        if event["type"] == "result":
-            results.append(event)
-            # The turn is over: closing stdin tells claude to exit. (A message
-            # that slipped in just before this still gets its own result.)
-            if stdin_open:
+            on_event(record)
+        kind = record.get("type")
+        if kind == "response":
+            if record.get("id") == get_state_id and record.get("success"):
+                state["session_id"] = record.get("data", {}).get("sessionId") or state["session_id"]
+            elif record.get("id") == prompt_id:
+                prompt_id = None
+                if not record.get("success"):
+                    # A steer sent just as pi settled is rejected: send it as a
+                    # fresh prompt instead (the session is the same either way).
+                    if sent.get(record["id"], {}).get("streamingBehavior") == "steer":
+                        prompt_id = request({"type": "prompt", "message": sent[record["id"]]["message"]})
+                        continue
+                    raise RuntimeError(record.get("error") or "pi rejected the prompt")
+                # 'queued' means it joined an already running turn.
+                state["streaming"] = record.get("data", {}).get("disposition") in ("started", "queued")
+        elif kind == "message_end":
+            message = record.get("message") or {}
+            if message.get("role") == "assistant":
+                usage = message.get("usage") or {}
+                totals["input"] += usage.get("input", 0)
+                totals["output"] += usage.get("output", 0)
+                totals["cost"] += (usage.get("cost") or {}).get("total") or 0
+                context_tokens = (usage.get("input", 0) + usage.get("cacheRead", 0)
+                                  + usage.get("cacheWrite", 0) + usage.get("output", 0))
+                text = "".join(block.get("text", "") for block in message.get("content", [])
+                               if isinstance(block, dict) and block.get("type") == "text")
+                if text:
+                    state["text"] = text
+                if message.get("stopReason") == "error":
+                    state["error"] = message.get("errorMessage") or "the model call failed"
+        elif kind == "auto_retry_end" and record.get("success") is False:
+            state["error"] = record.get("finalError") or state["error"]
+        elif kind == "agent_end":
+            # One run of the agent finished: its final message is a reply.
+            if state["text"] and on_event:
+                on_event({"type": "result", "result": state["text"],
+                          "session_id": state["session_id"], "is_error": bool(state["error"])})
+            if state["text"]:
+                results.append(state["text"])
+            state["text"] = ""
+        elif kind == "agent_settled":
+            state["streaming"] = False
+            # The turn is over (steered messages settled too): closing stdin
+            # tells pi to exit.
+            if not state["closed"]:
                 stdin.write(json.dumps({"type": "close_stdin"}) + "\n")
                 stdin.flush()
-                stdin_open = False
+                state["closed"] = True
 
     sock.close()
+    if state["error"]:
+        raise RuntimeError(state["error"])
     if not results:
         raise RuntimeError("agent exited without a result")
-    if results[-1].get("is_error"):
-        error = results[-1].get("result") or "; ".join(results[-1].get("errors", []))
-        # The saved session is gone (deleted, or a different machine): start fresh.
-        if session_id and "No conversation found" in error:
-            print("agent: session not found, starting a new one")
-            return run_agent(prompt, None, more_messages, model, tools, system, harness, extra, on_event)
-        raise RuntimeError(error)
-    usage = [r["usage"] for r in results]
     return {
-        "text": "\n\n".join(r["result"] for r in results),
-        "session_id": results[-1]["session_id"],
-        "cost_usd": sum(r.get("total_cost_usd") or 0 for r in results),
-        "input_tokens": sum(u["input_tokens"] + u["cache_creation_input_tokens"]
-                            + u["cache_read_input_tokens"] for u in usage),
-        "output_tokens": sum(u["output_tokens"] for u in usage),
+        "text": "\n\n".join(results),
+        "session_id": state["session_id"],
+        "cost_usd": totals["cost"],
+        "input_tokens": totals["input"],
+        "output_tokens": totals["output"],
         "context_tokens": context_tokens,
     }
 

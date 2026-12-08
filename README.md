@@ -1,10 +1,10 @@
 # NeuralAgent
 
-A minimal always-on personal agent, built to show how the pieces of an agent that lives on a server fit together: an inbox, timers, memory, permissions and an outbox, around Claude Code as the brain.
+A minimal always-on personal agent, built to show how the pieces of an agent that lives on a server fit together: an inbox, timers, memory, permissions and an outbox, around [pi](https://pi.dev) as the brain.
 
 This is the repo for the Neural Breakdown video on building an always-on agent from scratch, based on Anthropic's "Building always-on agents". You can cycle through individual commits of this repo (`stage 1` to `stage 20`) and see how the full project came to life. The stages use a flat file layout, as built in the video; the last commits move the files into folders and add the docs.
 
-**Want your own?** Follow [ONBOARDING.md](ONBOARDING.md): install Docker, run `./setup`, and you're chatting with it on Telegram in about 20 minutes, on your own computer or a small server.
+**Want your own?** Follow [ONBOARDING.md](ONBOARDING.md): install rootless podman, run `./setup`, and you're chatting with it on Telegram in about 20 minutes, on your own computer or a small server.
 
 ## Features
 
@@ -14,14 +14,14 @@ This is the repo for the Neural Breakdown video on building an always-on agent f
 - Private web pages on your Tailscale network, each with a chat button to ask about the page or change it.
 - Approvals: anything that writes to outside systems (`git push`, deploys...) asks you first, with Approve / Deny buttons on Telegram.
 - Secrets: a private page for your API keys; the agent uses them one command at a time, and never sees the values in its output.
-- Sonnet for everyday chat, handing heavy work (research, coding, sites) to an Opus subagent (feel free to configure this)
+- A fast GLM model for everyday chat, handing heavy work (research, coding, sites) to a stronger subagent (configure the models in `.env`)
 - Backed up to two private GitHub repos through a GitHub App you own: its workspace (reviewed and committed hourly by the agent) and your conversations.
-- Isolated: the agent runs in its own container with only the Claude login and the keys you give it. Nothing is published to the internet.
+- Isolated: the agent runs in its own container with only your model keys and the keys you give it. Nothing is published to the internet.
 
 ## How it works
 
 ```
- Telegram / terminal ──> inbox (SQLite) ──> worker ──> runner: claude -p (the agent)
+ Telegram / terminal ──> inbox (SQLite) ──> worker ──> runner: pi --mode rpc (the agent)
                               ^                │              │
           scheduler (timers) ─┘                │              └─> MCP server: send_message,
                                                v                  timers, approvals
@@ -34,14 +34,14 @@ We follow a simple "inbox" and "outbox" approach for inputting prompts into the 
 
 | Folder | What's in it |
 |---|---|
-| `harness/` | the always-on loop: `worker`, `scheduler`, `runner` (where Claude runs), `agent` (the only engine-specific code), `db`, `mcp_server`, plus `dream`, `commit`, `history`, `github` and `agentctl` |
+| `harness/` | the always-on loop: `worker`, `scheduler`, `runner` (where pi runs), `agent` (the only engine-specific code), `db`, `mcp_server`, plus `dream`, `commit`, `history`, `github` and `agentctl` |
 | `channels/` | `telegram` and `console`: messages in, replies out |
 | `web/` | the private sites (with their chat widget) and the secrets page |
 | `onboarding/` | the setup wizard behind `./setup`, terminal and web |
-| `agent/` | the agent's own workspace: `CLAUDE.md`, skills, settings, and (at runtime) its memory, sites and uploads |
+| `agent/` | the agent's own workspace: `AGENTS.md`, pi extensions (memory, approvals, web tools, subagent), skills, and (at runtime) its memory, sites and uploads |
 | `bin/`, `config/` | the `with-secrets` wrapper, and Tailscale's serve config |
 
-Run it with `docker compose up -d` after `./setup`. Poke it from the terminal with `docker compose exec worker python -m harness.agentctl watch` (or `say "hi"`, `inbox`, `timers`).
+Run it with `podman compose up -d` after `./setup`. Poke it from the terminal with `podman compose exec worker python -m harness.agentctl watch` (or `say "hi"`, `inbox`, `timers`).
 
 ## Support
 

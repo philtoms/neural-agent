@@ -4,7 +4,7 @@
 (() => {
   const KEY = "site-chat:" + location.pathname.split("/")[1];
   const saved = JSON.parse(sessionStorage.getItem(KEY) || "null");
-  const state = saved || {chat: null, model: "sonnet", messages: [], open: false};
+  const state = saved || {chat: null, model: "fast", messages: [], open: false};
   const save = () => sessionStorage.setItem(KEY, JSON.stringify(state));
 
   // Markdown for replies, from a CDN; plain text until (or if) it loads.
@@ -61,7 +61,7 @@
     <button id="sc-btn">💬 Ask about this page</button>
     <div id="sc-panel">
       <div id="sc-head"><div id="sc-title"></div>
-        <select id="sc-model" title="Model"><option value="sonnet">Sonnet</option><option value="opus">Opus</option></select>
+        <select id="sc-model" title="Model"><option value="fast">Fast</option><option value="heavy">Heavy</option></select>
         <button id="sc-new" title="Start over">New chat</button><button class="sc-x" id="sc-close" title="Close">×</button></div>
       <div id="sc-log"></div>
       <form id="sc-form"><textarea id="sc-in" rows="1" placeholder="Ask about this page, or ask for a change…"></textarea>
@@ -122,7 +122,7 @@
   model.value = state.model;
   model.onchange = () => {
     state.model = model.value;
-    if (state.messages.length) state.messages.push({role: "note", text: `Switched to ${model.value === "opus" ? "Opus" : "Sonnet"}`});
+    if (state.messages.length) state.messages.push({role: "note", text: `Switched to the ${model.value === "heavy" ? "heavy" : "fast"} model`});
     save(); render();
   };
   const grow = () => { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, 140) + "px";

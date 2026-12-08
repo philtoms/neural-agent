@@ -107,10 +107,10 @@ def claim_joinable(events, note=""):
     return [e["text"] for e in new]
 
 
-# The chat run in progress, if any. Its turn can end while claude keeps going:
-# a background task (Opus) is still working, and claude waits for it, then
-# carries on. In that state ('draining') the chat can't hear new messages, so
-# a side session (a fork of it) answers them meanwhile.
+# The chat run in progress, if any. Its turn can outlive its reply: work the
+# agent started (a task subagent) may still be running. In that state
+# ('draining') the chat can't hear new messages, so a side session (a fork of
+# it) answers them meanwhile.
 busy = None
 
 
@@ -135,11 +135,10 @@ def run_turn(event, events, prompt):
     else:
         session_id, why = None, "new (timer runs get their own session)"
     outbox_before = db.execute("SELECT coalesce(max(id), 0) FROM outbox").fetchone()[0]
-    print(f"        session: {why}, model: {event['model'] or 'sonnet'}")
+    print(f"        session: {why}, model: {event['model'] or 'fast'}")
 
     def on_event(e):
-        # Each finished turn reaches the person right away, not when claude
-        # exits (which waits for background tasks).
+        # Each finished turn reaches the person right away, not when pi exits.
         if e["type"] == "result" and chat:
             busy["session_id"] = e["session_id"]
             if not e.get("is_error") and e.get("result"):
@@ -149,10 +148,10 @@ def run_turn(event, events, prompt):
             busy["draining"] = True  # stdin closes now: new messages go to a side session
 
     try:
-        # The chat is one Sonnet session (it hands heavy work to Opus itself);
-        # a timer runs on the model it was set with.
+        # The chat is one fast-model session (it hands heavy work to the task
+        # subagent itself); a timer runs on the model it was set with.
         result = run_agent(prompt, session_id, (lambda: claim_joinable(events)) if chat else (lambda: []),
-                           model=event["model"] or "sonnet", on_event=on_event)
+                           model=event["model"] or "fast", on_event=on_event)
     except Exception as error:
         mark_timer_messages(event, outbox_before)
         db.executemany("UPDATE events SET status = 'failed', reply = ? WHERE id = ?",
@@ -184,17 +183,17 @@ def run_turn(event, events, prompt):
 
 
 SIDE_NOTE = """[You're a side session: a copy of the chat, answering while the main session \
-waits on a background task it started (it can't hear messages until that finishes). \
-Keep it brief. Don't hand new work to Opus or start long tasks here: if they want \
-something big, say you'll take it once the current task is done. To see what the \
-background task is doing right now, run: progress {session_id}]
+is busy with a long task (it can't hear messages until that finishes). Keep it \
+brief. Don't hand new work to the task subagent or start long tasks here: if \
+they want something big, say you'll take it once the current task is done. To \
+see what the background task is doing right now, run: progress {session_id}]
 
 """
 
 
 def side_turn(events):
     """Answer user messages while the chat run is draining: fork its session
-    (--fork-session leaves the original untouched) and reply from the copy.
+    (the fork leaves the original untouched) and reply from the copy.
     What the person got is flagged, so the chat hears of it on its next turn."""
     texts = [e["text"] for e in events]
     prompt = texts[0] if len(texts) == 1 else (
@@ -203,8 +202,9 @@ def side_turn(events):
     print(f"        session: side (fork of {busy['session_id']}, which is busy with a background task)")
     outbox_before = db.execute("SELECT coalesce(max(id), 0) FROM outbox").fetchone()[0]
     try:
-        result = run_agent(SIDE_NOTE.format(session_id=busy["session_id"]) + prompt, busy["session_id"],
-                           lambda: claim_joinable(events, ", side session"), extra=["--fork-session"])
+        result = run_agent(SIDE_NOTE.format(session_id=busy["session_id"]) + prompt, None,
+                           lambda: claim_joinable(events, ", side session"),
+                           extra=["--fork", busy["session_id"]])
     except Exception as error:
         db.executemany("UPDATE events SET status = 'failed', reply = ? WHERE id = ?",
                        [(str(error), e["id"]) for e in events])

@@ -13,7 +13,8 @@ REPO=https://github.com/avbiswas/neural-agent.git
 DIR=${NEURAL_AGENT_DIR:-$HOME/neural-agent}
 
 command -v git >/dev/null || { echo "Install git first (macOS: xcode-select --install; Linux: sudo apt install -y git)."; exit 1; }
-command -v docker >/dev/null || { echo "Install Docker first: https://www.docker.com/products/docker-desktop/ (Linux server: curl -fsSL https://get.docker.com | sh)"; exit 1; }
+command -v podman >/dev/null || { echo "Install podman first: https://podman.io/docs/installation (macOS: brew install podman; Debian/Ubuntu: sudo apt install -y podman podman-compose; Fedora: sudo dnf install -y podman podman-compose)"; exit 1; }
+podman compose version >/dev/null 2>&1 || { echo "Podman has no compose provider: install podman-compose (brew install podman-compose / sudo apt install -y podman-compose / sudo dnf install -y podman-compose)."; exit 1; }
 
 if [ ! -d "$DIR/.git" ]; then
   [ -e "$DIR" ] && { echo "$DIR exists but isn't the agent. Move it, or pick another folder with NEURAL_AGENT_DIR=..."; exit 1; }

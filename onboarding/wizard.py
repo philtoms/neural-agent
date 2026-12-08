@@ -3,9 +3,9 @@
     ./setup            the questions, here in the terminal
     ./setup --web      the same, as a page (./setup prints the link)
 
-`./setup` runs this inside Docker (so you need nothing else installed), then
-starts everything. Run it again any time to change something: what's already
-set is kept unless you replace it.
+`./setup` runs this inside a rootless podman container (so you need nothing else
+installed), then starts everything. Run it again any time to change something:
+what's already set is kept unless you replace it.
 """
 import http.server
 import json
@@ -19,6 +19,7 @@ import urllib.request
 from pathlib import Path
 
 from harness import github
+from harness.agent import DEFAULT_MODELS
 
 PROJECT = Path("/project")       # the folder with compose.yaml, mounted in by ./setup
 ENV = PROJECT / ".env"
@@ -50,13 +51,13 @@ def write_env(updates):
 
 # --- the checks ----------------------------------------------------------------
 
-def check_claude(token):
-    """Does this login token work? One tiny call to find out."""
+def check_zai(key):
+    """Does this key work? One tiny call to find out."""
     try:
         result = subprocess.run(
-            ["claude", "-p", "--model", "haiku", "--tools", "", "--no-session-persistence",
+            ["pi", "-p", "--no-session", "--model", DEFAULT_MODELS["fast"],
              "Reply with just the word OK."],
-            env={"PATH": os.environ["PATH"], "HOME": tempfile.mkdtemp(), "CLAUDE_CODE_OAUTH_TOKEN": token},
+            env={"PATH": os.environ["PATH"], "HOME": tempfile.mkdtemp(), "ZAI_API_KEY": key},
             capture_output=True, text=True, timeout=120)
     except subprocess.TimeoutExpired:
         return False
@@ -134,19 +135,33 @@ def cli():
     env, new = read_env(), {}
     print("Let's set up your agent. Five steps, about 15 minutes.")
 
-    step(1, "Claude login")
-    if not keep("Your Claude login", env.get("CLAUDE_CODE_OAUTH_TOKEN")):
-        print("Next, Claude shows a link. Open it, log in with your Claude account (Pro or Max),\n"
-              "and paste the code back here. Claude then prints a token starting with sk-ant-oat.\n")
-        subprocess.run(["claude", "setup-token"], env={"PATH": os.environ["PATH"], "HOME": tempfile.mkdtemp()})
+    step(1, "Model keys")
+    if not keep("Your z.ai key", env.get("ZAI_API_KEY")):
+        print("The agent runs on GLM by z.ai. Get an API key at https://z.ai (API Keys),\n"
+              "and paste it here.\n")
         while True:
-            token = ask("\nPaste the token it printed")
+            key = ask("Paste the z.ai API key")
             print("Checking it...")
-            if check_claude(token):
-                print("✓ Claude login works.")
-                new["CLAUDE_CODE_OAUTH_TOKEN"] = token
+            if check_zai(key):
+                print("✓ The key works.")
+                new["ZAI_API_KEY"] = key
                 break
-            print("✗ That token doesn't work. Copy the whole line starting with sk-ant-oat and try again.")
+            print("✗ That key doesn't work. Copy the whole key and try again.")
+    print("\nOptional keys, saved as you enter them (Enter skips each one):")
+    tavily = ask("A Tavily key, for web search (tavily.com; the free tier is fine)")
+    if tavily:
+        new["TAVILY_API_KEY"] = tavily
+    # Two more model providers, for the heavy model and the small one. They
+    # must serve an OpenAI-compatible API; the model ids are set in .env
+    # (MODEL_HEAVY, MODEL_MINI) if you want different ones.
+    for name, role in (("devu", "heavy model: research, coding, long tasks"),
+                       ("gufu", "mini model: quick small jobs")):
+        base = ask(f"{name}: base URL for the {role} (e.g. https://host/v1)")
+        if base:
+            new[f"{name.upper()}_BASE_URL"] = base
+            key = ask(f"{name}: API key")
+            if key:
+                new[f"{name.upper()}_API_KEY"] = key
 
     step(2, "Telegram")
     if not keep("Your Telegram bot", env.get("TELEGRAM_BOT_TOKEN")):
@@ -212,7 +227,7 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
     def do_GET(self):
         if self.path == "/":
             env = read_env()
-            state = {"claude": bool(env.get("CLAUDE_CODE_OAUTH_TOKEN")),
+            state = {"zai": bool(env.get("ZAI_API_KEY")),
                      "telegram": bool(env.get("TELEGRAM_CHAT_ID")),
                      "tz": env.get("TZ") or os.environ.get("HOST_TZ", ""),
                      "tailscale": bool(env.get("TS_AUTHKEY")),
@@ -226,9 +241,9 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         value = body.get("value", "").strip()
-        if self.path == "/check/claude":
-            ok = check_claude(value)
-            self.pending["CLAUDE_CODE_OAUTH_TOKEN"] = value if ok else None
+        if self.path == "/check/zai":
+            ok = check_zai(value)
+            self.pending["ZAI_API_KEY"] = value if ok else None
             answer = {"ok": ok}
         elif self.path == "/check/telegram":
             bot = check_telegram(value)
@@ -248,6 +263,10 @@ class Wizard(github.Setup):  # the GitHub app pages (/github, /created, /install
             self.pending["TS_AUTHKEY"] = value if ok else None
             answer = {"ok": ok}
         elif self.path == "/finish":
+            for key in ("TAVILY_API_KEY", "DEVU_BASE_URL", "DEVU_API_KEY",
+                        "GUFU_BASE_URL", "GUFU_API_KEY"):
+                if body.get(key):
+                    self.pending[key] = str(body[key]).strip()
             write_env(self.pending)
             prepare_folders()
             answer = {"ok": True}

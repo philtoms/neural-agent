@@ -33,6 +33,12 @@ if ! podman compose version >/dev/null 2>&1; then
   exit 1
 fi
 
+# How to activate the setup service's profile: podman-compose >= 1.5 takes
+# --profile, older podman-compose only reads COMPOSE_PROFILES, docker compose
+# v2 takes both. Probe which, then pass both below.
+PROFILE=()
+podman compose --profile setup version >/dev/null 2>&1 && PROFILE=(--profile setup)
+
 # Your computer's timezone, as the suggested answer.
 HOST_TZ=$(readlink /etc/localtime 2>/dev/null | sed 's#.*/zoneinfo/##' || true)
 [ -n "$HOST_TZ" ] || HOST_TZ=$(cat /etc/timezone 2>/dev/null || echo UTC)
@@ -60,11 +66,15 @@ export HOST_TZ   # the setup container reads it from compose (see compose.yaml)
 echo "Building your agent (the first time takes a few minutes)..."
 podman compose build
 podman compose stop telegram >/dev/null 2>&1 || true  # setup reads your first Telegram message itself
+# An interrupted earlier setup can leave the wizard's container around, still
+# holding your setup port. Remove it, so this run can bind the port.
+project=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env | tail -1); project=${project:-neural-agent}
+podman ps -aq --filter "label=com.docker.compose.project=$project" \
+         --filter "label=com.docker.compose.service=setup" | xargs -r podman rm -f >/dev/null 2>&1 || true
 
-# COMPOSE_PROFILES=setup is what makes the profiled setup service visible; the
-# --profile flag doesn't exist in podman-compose 1.0.6, the env var works
-# everywhere (podman-compose 1.0.6+, docker compose v2).
-COMPOSE_PROFILES=setup podman compose run --rm --service-ports setup "$@"
+# COMPOSE_PROFILES and "--profile setup" activate the setup service; each
+# provider honors the one it knows.
+COMPOSE_PROFILES=setup podman compose "${PROFILE[@]}" run --rm --service-ports setup "$@"
 
 podman compose up -d
 echo "Waiting for your private address on Tailscale..."
@@ -91,7 +101,7 @@ if [ -z "$name" ]; then
   fi
   exit 1
 fi
-COMPOSE_PROFILES=setup podman compose run --rm setup --urls "https://$name" >/dev/null
+COMPOSE_PROFILES=setup podman compose "${PROFILE[@]}" run --rm setup --urls "https://$name" >/dev/null
 podman compose up -d >/dev/null 2>&1   # so the agent knows its addresses
 
 bin/install-updater || echo "(Skipped: the agent can't update itself here. Update with bin/update.)"

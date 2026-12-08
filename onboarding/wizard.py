@@ -44,8 +44,18 @@ def read_env():
 def write_env(updates):
     """Change some lines of .env, keep the rest."""
     values = {**read_env(), **{k: v for k, v in updates.items() if v}}
-    ENV.write_text("# Written by ./setup. Run it again to change anything.\n"
-                   + "".join(f"{key}={value}\n" for key, value in values.items()))
+    lines = "".join(f"{key}={value}\n" for key, value in values.items())
+    # Leave the model knobs visible in the file: roles (fast / heavy / mini)
+    # aren't tied to providers, and this is where you re-point them. Anything
+    # you set for real just becomes a normal line above.
+    unset = [key for key in ("MODEL_FAST", "MODEL_HEAVY", "MODEL_MINI") if not values.get(key)]
+    if unset:
+        lines += ("\n# Which model each role (fast / heavy / mini) runs on; unset roles use the\n"
+                  "# harness defaults. Any provider works - built-in ones like zai, or your\n"
+                  "# own OpenAI-compatible endpoints (NAME_BASE_URL + NAME_API_KEY registers\n"
+                  "# as provider \"name\"). Restart after changing: bin/restart.\n"
+                  + "".join(f"# {key}=\n" for key in unset))
+    ENV.write_text("# Written by ./setup. Run it again to change anything.\n" + lines)
     ENV.chmod(0o600)  # tokens: only you can read it
 
 

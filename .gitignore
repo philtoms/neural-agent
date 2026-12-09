@@ -21,8 +21,9 @@ data/
 # committed, so a new folder it creates stays private by default.
 agent/*
 !agent/.gitkeep
-!agent/CLAUDE.md
-!agent/.claude/
+!agent/AGENTS.md
+!agent/.gitignore
+!agent/.pi/
 
 # macOS
 .DS_Store

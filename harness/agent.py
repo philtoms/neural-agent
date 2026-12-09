@@ -369,7 +369,7 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
             if quiet > 60 and time.time() - last_heartbeat >= 60:
                 last_heartbeat = time.time()
                 print(f"worker: turn alive but quiet {int(quiet)}s"
-                      + (" (tool running)" if state["tool_open"] else "")
+                      + (f" ({state.get('tool_name')} running)" if state["tool_open"] else "")
                       + " (no records, no session writes)")
             if prompt_id and not state["closed"]:
                 for text in more_messages():
@@ -387,8 +387,11 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
         kind = record.get("type")
         if kind == "tool_execution_start":
             state["tool_open"] += 1
+            state["tool_name"] = record.get("toolName") or "tool"
         elif kind == "tool_execution_end":
             state["tool_open"] = max(0, state["tool_open"] - 1)
+            if not state["tool_open"]:
+                state["tool_name"] = None
         if kind == "response":
             if record.get("id") == get_state_id and record.get("success"):
                 state["session_id"] = record.get("data", {}).get("sessionId") or state["session_id"]

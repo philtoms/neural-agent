@@ -157,6 +157,13 @@ def run_turn(event, events, prompt):
         db.executemany("UPDATE events SET status = 'failed', reply = ? WHERE id = ?",
                        [(str(error), e["id"]) for e in events])
         print(f"worker: {' '.join(f'#{e[0]}' for e in events)} processing -> failed    {error}")
+        # The person is otherwise left staring at silence: tell them the turn
+        # died, on the channel it came from.
+        if chat:
+            text = ("That didn't go through — the model never answered.\n"
+                    f"({str(error)[:200]})")
+            db.execute("INSERT INTO outbox (channel, text) VALUES (?, ?)",
+                       (event["source"], text))
         return
     mark_timer_messages(event, outbox_before)
     reply = result["text"]

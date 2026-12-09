@@ -5,6 +5,7 @@
 import { Type } from "typebox";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { appendFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const run = promisify(execFile);
@@ -56,15 +57,27 @@ export default function (pi: ExtensionAPI) {
         params.prompt,
       ];
       try {
-        const { stdout } = await run("pi", args, {
-          cwd: process.cwd(),
-          env: { ...process.env, PI_HARNESS_APPROVALS: "off" },
-          timeout: 30 * 60 * 1000,
-          maxBuffer: 64 * 1024 * 1024,
-          // A wedged pi ignores SIGTERM (its graceful shutdown waits on the
-          // very request that is stuck), so the timeout needs to be lethal.
-          killSignal: "SIGKILL",
-        });
+        // Spawn through a tiny shell intermediary: a pi spawned directly by
+        // another pi can come up parked (idle, no model call, no session
+        // file), while the same command line from a shell works. `exec`
+        // replaces the shell with pi, so timeout and SIGKILL still land on
+        // pi itself.
+        const running = run("/bin/sh",
+          ["-c", 'exec pi "$@"', "sh", ...args],
+          { cwd: process.cwd(),
+            env: { ...process.env, PI_HARNESS_APPROVALS: "off" },
+            timeout: 30 * 60 * 1000,
+            maxBuffer: 64 * 1024 * 1024,
+            // A wedged pi ignores SIGTERM (its graceful shutdown waits on the
+            // very request that is stuck), so the timeout needs to be lethal.
+            killSignal: "SIGKILL",
+          });
+        try {
+          appendFileSync("/tmp/task-spawn.log",
+            `${new Date().toISOString()} spawn ${sessionId} pid ${running.child.pid}
+`);
+        } catch {}
+        const { stdout } = await running;
         return {
           content: [{ type: "text", text: `${stdout.trim()}\n\n(session of this task: ${sessionId})` }],
           details: { sessionId },

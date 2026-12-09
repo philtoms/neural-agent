@@ -228,6 +228,23 @@ def prepare_home():
                         "contextWindow": 128000, "maxTokens": 16384,
                         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}
                        for m in models]}
+    # A zai endpoint override, for GLM Coding Plan keys: those only work on
+    # the coding endpoint (https://api.z.ai/api/coding/paas/v4), not the
+    # general one — on the general endpoint the same key 429s with 'insufficient
+    # balance'. When ZAI_BASE_URL is set, give pi a matching provider entry
+    # with the models roles point at zai (same shape a desktop `pi` writes).
+    if config.get("ZAI_BASE_URL"):
+        models = []
+        for role in DEFAULT_MODELS:
+            model = resolve_model(role, config)
+            if model.startswith("zai/"):
+                model = model.split("/", 1)[1]
+                if model not in [m["id"] for m in models]:
+                    models.append({"id": model, "name": model,
+                                   "contextWindow": 1000000, "maxTokens": 131072,
+                                   "reasoning": True})
+        if models:
+            providers["zai"] = {"baseUrl": config["ZAI_BASE_URL"], "models": models}
     # Always rewritten whole: providers here are harness-owned, so removing a
     # provider or its last role from .env drops it on the next turn. Other
     # top-level keys (if any) survive the merge.

@@ -296,7 +296,8 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
         records.put(None)  # process exited
     threading.Thread(target=read_stdout, daemon=True).start()
 
-    state = {"session_id": session_id, "streaming": False, "text": "", "closed": False, "error": None}
+    state = {"session_id": session_id, "streaming": False, "text": "", "closed": False, "error": None,
+             "tool_open": 0}
     totals = {"input": 0, "output": 0, "cost": 0.0}
     context_tokens = 0  # size of the conversation at the latest model call
     results = []
@@ -357,14 +358,19 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
         if time.time() - last_check >= 1:
             last_check = time.time()
             quiet = quiet_seconds()
-            if quiet > 300:
+            # A running tool (the task subagent can work for many minutes)
+            # keeps the turn silent by design: its pi subprocess streams into
+            # nothing we can see. Only kill the quiet turn when no tool is open.
+            if quiet > 300 and not state["tool_open"]:
                 sock.shutdown(socket.SHUT_RDWR)
                 sock.close()
                 raise RuntimeError("the model went quiet for 5 minutes mid-turn "
                                    "(a stream died and pi never noticed); the turn was killed")
             if quiet > 60 and time.time() - last_heartbeat >= 60:
                 last_heartbeat = time.time()
-                print(f"worker: turn alive but quiet {int(quiet)}s (no records, no session writes)")
+                print(f"worker: turn alive but quiet {int(quiet)}s"
+                      + (" (tool running)" if state["tool_open"] else "")
+                      + " (no records, no session writes)")
             if prompt_id and not state["closed"]:
                 for text in more_messages():
                     send(text)
@@ -379,6 +385,10 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
         if on_event:
             on_event(record)
         kind = record.get("type")
+        if kind == "tool_execution_start":
+            state["tool_open"] += 1
+        elif kind == "tool_execution_end":
+            state["tool_open"] = max(0, state["tool_open"] - 1)
         if kind == "response":
             if record.get("id") == get_state_id and record.get("success"):
                 state["session_id"] = record.get("data", {}).get("sessionId") or state["session_id"]

@@ -1,4 +1,5 @@
 import sqlite3
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -17,9 +18,13 @@ CREATE TABLE IF NOT EXISTS events (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE TABLE IF NOT EXISTS sessions (
-    key        TEXT PRIMARY KEY,              -- a conversation, e.g. 'chat'
+    key        TEXT PRIMARY KEY,              -- a conversation, e.g. 'chat', or 'chat:<project>' for a project's
     session_id TEXT NOT NULL,                 -- the engine's session id
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS settings (
+    key        TEXT PRIMARY KEY,              -- e.g. 'project:telegram:<chat id>': the project that chat is switched to
+    value      TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS outbox (
     id         INTEGER PRIMARY KEY,
@@ -66,17 +71,56 @@ def last_channel(db):
 
 
 def connect(threads=False):
+    """A connection with the schema in place. threads=True is the worker's,
+    which its chat threads use alongside its main loop: that one hands every
+    thread a connection of its own, behind the same name (see Pool)."""
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    db = sqlite3.connect(DB_PATH, isolation_level=None,  # autocommit
-                         check_same_thread=not threads)
-    db.row_factory = sqlite3.Row
-    db.execute("PRAGMA journal_mode=WAL")  # readers don't block the writer
+    db = _open(check_same_thread=not threads)
     db.executescript(SCHEMA)
     # Columns added after the first release: add them to an older database.
+    # 'project' ('' = the agent's own workspace) came with projects: a message,
+    # a timer or a reply belongs to one.
     for table, column in [("events", "model TEXT"), ("timers", "model TEXT NOT NULL DEFAULT 'sonnet'"),
-                          ("outbox", "in_chat INTEGER NOT NULL DEFAULT 1")]:
+                          ("outbox", "in_chat INTEGER NOT NULL DEFAULT 1"),
+                          ("events", "project TEXT NOT NULL DEFAULT ''"),
+                          ("timers", "project TEXT NOT NULL DEFAULT ''"),
+                          ("outbox", "project TEXT NOT NULL DEFAULT ''")]:
         try:
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column}")
         except sqlite3.OperationalError:
             pass  # already there
+    if not threads:
+        return db
+    db.close()
+    return Pool()
+
+
+def _open(check_same_thread):
+    db = sqlite3.connect(DB_PATH, isolation_level=None,  # autocommit
+                         check_same_thread=check_same_thread)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA journal_mode=WAL")  # readers don't block the writer
     return db
+
+
+class Pool:
+    """One connection per thread, behind one name: `db.execute` works from
+    whichever thread calls it. A SQLite connection isn't safe to use from
+    several threads at once, and the worker's chats run in threads, several
+    alongside since projects."""
+
+    def __init__(self):
+        self.local = threading.local()
+
+    @property
+    def conn(self):
+        conn = getattr(self.local, "conn", None)
+        if conn is None:
+            self.local.conn = conn = _open(check_same_thread=False)
+        return conn
+
+    def execute(self, sql, *args):
+        return self.conn.execute(sql, *args)
+
+    def executemany(self, sql, rows):
+        return self.conn.executemany(sql, rows)

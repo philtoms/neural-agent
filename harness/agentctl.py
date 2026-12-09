@@ -1,6 +1,8 @@
 """Poke the agent from the terminal.
 
-    uv run python -m harness.agentctl say "hello"     # put an event in the inbox
+    uv run python -m harness.agentctl say "hello"     # put an event in the inbox (in the current project)
+    uv run python -m harness.agentctl project          # which project the terminal's messages run in
+    uv run python -m harness.agentctl project astro-react   # switch to one ("general": the agent's own workspace)
     uv run python -m harness.agentctl inbox           # show recent events
     uv run python -m harness.agentctl timers          # show recent timers
     uv run python -m harness.agentctl approve 3       # answer approval request #3 (or: deny 3)
@@ -10,17 +12,27 @@ import sys
 import time
 
 from harness.db import connect
+from harness.projects import current_project, describe, list_projects, resolve_project, set_project
 
 db = connect()
 command, args = (sys.argv[1], sys.argv[2:]) if len(sys.argv) > 1 else ("help", [])
 
 if command == "say":
-    db.execute("INSERT INTO events (source, text) VALUES ('cli', ?)", (" ".join(args),))
+    db.execute("INSERT INTO events (source, text, project) VALUES ('cli', ?, ?)",
+               (" ".join(args), current_project(db, "cli")))
     print("queued")
+elif command == "project":
+    if args:  # switch ("general" is the agent's own workspace)
+        name, problem = resolve_project(" ".join(args))
+        if problem:
+            sys.exit(problem)
+        set_project(db, "cli", "", name)
+    print(f"Project: {describe(current_project(db, 'cli'))}.  Others: "
+          + (", ".join(list_projects()) or "none found"))
 elif command == "inbox":
     for e in db.execute("SELECT * FROM events ORDER BY id DESC LIMIT 10"):
         reply = (e["reply"] or "").replace("\n", " ")[:60]
-        print(f"#{e['id']:<3} {e['status']:<10} {e['text'][:40]!r:<44} {reply}")
+        print(f"#{e['id']:<3} {e['status']:<10} {e['text'][:40]!r:<44} {reply}" + (f"  [{e['project']}]" if e["project"] else ""))
 elif command == "timers":
     for t in db.execute("SELECT * FROM timers ORDER BY id DESC LIMIT 10"):
         print(f"#{t['id']:<3} {t['status']:<10} due {t['due_at']} UTC  {t['cron'] or '':<12} {t['prompt'][:50]!r}")

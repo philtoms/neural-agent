@@ -17,22 +17,44 @@ import socketserver
 import subprocess
 import threading
 
-from harness.agent import WORKSPACE, agent_env, prepare_home
+from harness.agent import WORKSPACE, agent_env, prepare_home, project_folder, project_names
 from harness.backends import supervise
 
 HOST = os.environ.get("RUNNER_HOST", "127.0.0.1")  # 0.0.0.0 in its container (compose network only)
 
 
+def projects(name):
+    """Answered without starting pi: this is the only service that sees the
+    person's project folders, so it says what there is (name None: the list)
+    and where one is (its path, or why not)."""
+    reply = {"projects": project_names()}
+    if name:
+        try:
+            reply["resolved"] = str(project_folder(name))
+        except ValueError as error:
+            reply["error"] = str(error)
+    return reply
+
+
 class Run(socketserver.StreamRequestHandler):
     def handle(self):
         request = json.loads(self.rfile.readline())
+        if "projects" in request:  # a question, not a run: which project folders exist
+            self.wfile.write(json.dumps(projects(request["projects"])).encode() + b"\n")
+            return
         args, overrides = request.get("args", []), request.get("env", {})
+        project = request.get("project", "")  # '' = the workspace itself
+        try:
+            cwd = project_folder(project) if project else WORKSPACE
+        except ValueError as error:
+            self.wfile.write(json.dumps({"type": "error", "error": str(error)}).encode() + b"\n")
+            return
         prepare_home()
-        env = {**agent_env(), **overrides}
-        pi = subprocess.Popen(["pi", *args], cwd=WORKSPACE, env=env,
+        env = {**agent_env(project), **overrides}
+        pi = subprocess.Popen(["pi", *args], cwd=cwd, env=env,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               start_new_session=True)  # its own group, so we can kill its tools too
-        print(f"runner: pi started (pid {pi.pid})")
+        print(f"runner: pi started (pid {pi.pid})" + (f" in project {project}" if project else ""))
 
         def to_pi():  # worker -> pi
             for line in self.rfile:

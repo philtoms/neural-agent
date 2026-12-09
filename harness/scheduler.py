@@ -103,8 +103,10 @@ while True:
             db.execute("UPDATE timers SET status = 'fired' WHERE id = ?", (timer["id"],))
             what = f"A follow-up you scheduled has fired (timer #{timer['id']})"
         # A harness command like /dream goes in as is: the worker handles it, not the agent.
+        # It fires where it was set: in the project the session that set it worked in.
         text = timer["prompt"] if timer["prompt"].startswith("/") else f"{what}: {timer['prompt']}"
-        db.execute("INSERT INTO events (source, text, model) VALUES ('timer', ?, ?)", (text, timer["model"]))
+        db.execute("INSERT INTO events (source, text, model, project) VALUES ('timer', ?, ?, ?)",
+                   (text, timer["model"], timer["project"]))
         print(f"scheduler: timer #{timer['id']} fired -> inbox   {timer['prompt']!r}")
     try:
         db.execute("SAVEPOINT notes")

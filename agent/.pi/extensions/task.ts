@@ -5,10 +5,16 @@
 import { Type } from "typebox";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 const run = promisify(execFile);
+
+// The agent's own workspace (HARNESS_WORKSPACE, set by the harness). When this
+// session runs in one of the person's projects instead, the subagent there
+// needs the workspace's extensions and skills passed explicitly (below).
+const WORKSPACE = process.env.HARNESS_WORKSPACE || process.cwd();
 
 const SUBAGENT_PROMPT = `You are handling a task handed over by the person's assistant. You get a brief,
 not the conversation: work from it, and use your tools to find anything else.
@@ -136,8 +142,19 @@ export default function (pi: ExtensionAPI) {
         "-p", "--no-mcp", "--session-id", sessionId, "--model", model,
         "--tools", "read,bash,edit,write,grep,find,ls,web_fetch,web_search",
         "--append-system-prompt", SUBAGENT_PROMPT,
-        params.prompt,
       ];
+      // In a project, the workspace's extensions (the web tools, approvals,
+      // this one) and the skills that apply everywhere aren't in the working
+      // directory's .pi: load them explicitly, one file each (-e takes a file,
+      // or a package). Same as pi_command() in harness/agent.py.
+      if (resolve(process.cwd()) !== resolve(WORKSPACE)) {
+        const extensions = join(WORKSPACE, ".pi", "extensions");
+        for (const file of readdirSync(extensions).filter((f) => f.endsWith(".ts")).sort())
+          args.push("-e", join(extensions, file));
+        args.push("--skill", join(WORKSPACE, ".pi", "skills", "secrets"),
+                  "--skill", join(WORKSPACE, ".pi", "skills", "updating"));
+      }
+      args.push(params.prompt);
       let report = "", sessionNote = "", failure = "";
       for (const attempt of [false, true]) {
         try {

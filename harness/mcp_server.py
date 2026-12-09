@@ -8,6 +8,10 @@ runner writes in agent.py), and only this side touches the database.
     check_for_update / request_update        update the harness itself (bin/update)
     approve                                  the approvals extension calls it before
                                              anything on the ask list
+
+Each session tells the server which project it works in with a header
+(X-Pi-Project, see agent/.pi/extensions/harness.ts), so what it leaves behind
+(a timer, a message, an approval request) belongs to that project.
 """
 import asyncio
 import json
@@ -15,7 +19,7 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from croniter import croniter
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 
 from harness import updates
 from harness.db import DB_TIME, connect, last_channel, next_run
@@ -25,6 +29,16 @@ MAX_SCHEDULES = 10                       # so a confused agent can't flood its o
 APPROVAL_TIMEOUT = 300                   # seconds to wait for the person before saying no
 
 
+def current_project(ctx):
+    """The project the calling session works in ('' = the agent's own
+    workspace), from the header pi sends with every request."""
+    try:
+        request = ctx.request_context.request
+    except (AttributeError, ValueError):  # no context, or outside a request
+        return ""
+    return (request.headers.get("x-pi-project") or "") if request is not None else ""
+
+
 def local(utc_text):
     """'2026-11-26 18:00:00' (UTC, from the db) -> 'Thu 26 Nov 19:00' in local time."""
     utc = datetime.strptime(utc_text, DB_TIME).replace(tzinfo=timezone.utc)
@@ -32,18 +46,19 @@ def local(utc_text):
 
 
 @server.tool()
-def send_message(text: str) -> str:
+def send_message(text: str, ctx: Context) -> str:
     """Send the person a chat message right now, in the middle of your turn.
     Your final message is delivered anyway, so don't use this to repeat it.
     Use it sparingly: e.g. a short heads-up before a task that will take a while."""
     db = connect()
-    db.execute("INSERT INTO outbox (channel, text) VALUES (?, ?)", (last_channel(db), text))
+    db.execute("INSERT INTO outbox (channel, text, project) VALUES (?, ?, ?)",
+               (last_channel(db), text, current_project(ctx)))
     return "sent"
 
 
 @server.tool()
 def set_followup(prompt: str, in_minutes: float | None = None, at: str | None = None,
-                 model: str = "fast") -> str:
+                 model: str = "fast", ctx: Context = None) -> str:
     """Wake yourself up later. When the timer fires, a new session of you
     starts with `prompt` as its task, and it remembers nothing of this
     conversation: write the prompt so it makes sense on its own (who, what,
@@ -61,13 +76,14 @@ def set_followup(prompt: str, in_minutes: float | None = None, at: str | None = 
         return "error: give in_minutes or at"
     if due < datetime.now(timezone.utc):
         return "error: that time has already passed"
-    timer = connect().execute("INSERT INTO timers (prompt, due_at, model) VALUES (?, ?, ?) RETURNING *",
-                              (prompt, due.strftime(DB_TIME), model)).fetchone()
-    return f"timer #{timer['id']} set for {local(timer['due_at'])}"
+    timer = connect().execute("INSERT INTO timers (prompt, due_at, model, project) VALUES (?, ?, ?, ?) RETURNING *",
+                              (prompt, due.strftime(DB_TIME), model, current_project(ctx))).fetchone()
+    where = f", in {timer['project']}" if timer["project"] else ""
+    return f"timer #{timer['id']} set for {local(timer['due_at'])}{where}"
 
 
 @server.tool()
-def create_schedule(cron: str, prompt: str, model: str = "fast") -> str:
+def create_schedule(cron: str, prompt: str, model: str = "fast", ctx: Context = None) -> str:
     """Run `prompt` repeatedly, on a cron schedule in the person's local time,
     e.g. '0 8 * * *' for every day at 8:00, '0 9 * * 1' for Mondays at 9:00.
     Each run is a new session of you that remembers nothing else, so write the
@@ -83,9 +99,10 @@ def create_schedule(cron: str, prompt: str, model: str = "fast") -> str:
     count = db.execute("SELECT count(*) FROM timers WHERE cron IS NOT NULL AND status = 'pending'").fetchone()[0]
     if count >= MAX_SCHEDULES:
         return f"error: already {count} schedules. Cancel one first (list_timers)."
-    timer = db.execute("INSERT INTO timers (prompt, due_at, cron, model) VALUES (?, ?, ?, ?) RETURNING *",
-                       (prompt, next_run(cron), cron, model)).fetchone()
-    return f"schedule #{timer['id']} set ({cron}), first run {local(timer['due_at'])}"
+    timer = db.execute("INSERT INTO timers (prompt, due_at, cron, model, project) VALUES (?, ?, ?, ?, ?) RETURNING *",
+                       (prompt, next_run(cron), cron, model, current_project(ctx))).fetchone()
+    where = f", in {timer['project']}" if timer["project"] else ""
+    return f"schedule #{timer['id']} set ({cron}), first run {local(timer['due_at'])}{where}"
 
 
 @server.tool()
@@ -93,7 +110,8 @@ def list_timers() -> str:
     """List your pending follow-ups and schedules, with when each runs next."""
     timers = connect().execute("SELECT * FROM timers WHERE status = 'pending' ORDER BY due_at")
     return "\n".join(f"#{t['id']} next {local(t['due_at'])}" + (f" (repeats: {t['cron']})" if t["cron"] else "")
-                     + f" [{t['model']}]: {t['prompt']}" for t in timers) or "no timers"
+                     + f" [{t['model']}]" + (f" ({t['project']})" if t["project"] else "")
+                     + f": {t['prompt']}" for t in timers) or "no timers"
 
 
 @server.tool()
@@ -148,14 +166,18 @@ def describe(tool_name, tool_input):
 
 
 @server.tool()
-async def approve(tool_name: str, input: dict, tool_use_id: str | None = None) -> dict:
+async def approve(tool_name: str, input: dict, tool_use_id: str | None = None, ctx: Context = None) -> dict:
     """The harness's permission check. The approvals extension (in agent/.pi)
     calls this whenever you try something on the ask list; don't call it yourself."""
     # The extension waits on this call. We ask the person through their
     # channel, and wait for their answer.
     db = connect()
+    request = describe(tool_name, input)
+    project = current_project(ctx)
+    if project:  # the person may have switched chats since: say which one this is
+        request += f"\n\n(in {project})"
     approval = db.execute("INSERT INTO approvals (channel, request) VALUES (?, ?) RETURNING id",
-                          (last_channel(db), describe(tool_name, input))).fetchone()
+                          (last_channel(db), request)).fetchone()
     for _ in range(APPROVAL_TIMEOUT):
         await asyncio.sleep(1)  # async, so other tool calls (send_message...) keep working
         status = db.execute("SELECT status FROM approvals WHERE id = ?", (approval["id"],)).fetchone()["status"]

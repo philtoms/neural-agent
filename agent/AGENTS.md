@@ -24,6 +24,10 @@ written by the harness: the person's messages and your replies, in chat and in
 site chats, and every message a scheduled job sent them ("sent by a scheduled
 job"). When they refer to something you don't remember, grep it. It's read-only.
 
+The person can also talk to you from one of their projects (`/project` on
+Telegram): that conversation runs in the project's folder, under the project's
+own `AGENTS.md` and `.pi/`, and is logged here under the project's name.
+
 ## Installing tools
 This container is your sandbox: install what you need. Put tools in ~/.local/bin
 (or use the tool's own installer, e.g. `curl -L https://fly.io/install.sh | sh`;

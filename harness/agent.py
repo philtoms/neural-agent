@@ -20,6 +20,11 @@ MEMORY = WORKSPACE / "memory"               # its memory across sessions (see ag
 # The workspace is a git repo, but its history lives here, outside agent/
 # (agent/ itself sits inside this project's repo). GIT_DIR points git at it.
 WORKSPACE_GIT = ROOT / "data" / "workspace.git"
+# The person's own projects: the folders under /home/dev/ai, mounted into the
+# runner's container. A chat can switch to one (/project on Telegram, `agentctl
+# project` on the terminal): its pi sessions then run in that folder, with its
+# AGENTS.md and .pi/, in a conversation of its own. '' means the workspace itself.
+PROJECTS = Path(os.environ.get("PROJECTS_DIR", ROOT / "workspace" / "ai"))
 
 # The agent runs in its own container (runner.py); the harness reaches it over
 # a socket. Our MCP server is a separate service the agent calls over HTTP.
@@ -38,9 +43,11 @@ DEFAULT_MODELS = {"fast": "zai/glm-5.3-flash",
                   "mini": "gufu/Inkling-2-Mini"}
 LEGACY_MODELS = {"sonnet": "fast", "opus": "heavy"}
 
-# Only the built-in and extension tools the agent needs. MCP tools (harness:
-# send_message, timers, approve) are always declared on top of these.
-TOOLS = "read,bash,edit,write,grep,find,ls,web_fetch,web_search,task"
+# Only the built-in and extension tools the agent needs. The harness's MCP
+# tools (send_message, timers, approve) are declared on top of these: since pi
+# 1.7.0, an allowlist without an mcp__ entry keeps MCP tools callable but never
+# declares them to the model, whatever their exposure, so the server is named.
+TOOLS = "read,bash,edit,write,grep,find,ls,web_fetch,web_search,task,mcp__harness__*"
 
 # Added on top of pi's own system prompt. Only the last message of a turn
 # reaches the person (see `result`); everything before it stays internal.
@@ -87,6 +94,59 @@ model="heavy" (or "mini") on set_followup or create_schedule when the job \
 needs it."""
 
 
+def project_folder(name):
+    """A project's folder: an existing folder under PROJECTS, by its name
+    relative to it ('astro-react'). Anything else is a ValueError saying so.
+    Runs in the runner: the only place that sees the folders."""
+    name = (name or "").strip().strip("/")
+    folder = _under_projects((PROJECTS / name).resolve()) if name and ".." not in Path(name).parts else None
+    if folder is None:
+        raise ValueError("That's not a project name")
+    if not folder.is_dir():
+        raise ValueError(f"No project '{name}' here")
+    return folder
+
+
+def _under_projects(folder):
+    """The folder, if it is inside PROJECTS (symlinks resolved); else None."""
+    try:
+        return folder if PROJECTS.resolve() in folder.parents else None
+    except OSError:  # e.g. a symlink loop
+        return None
+
+
+def project_names():
+    """The folders directly under PROJECTS that are projects, by name: what
+    /project lists (the same rule as project_folder)."""
+    try:
+        found = []
+        for p in sorted(PROJECTS.iterdir()):
+            if p.name.startswith("."):
+                continue
+            if (folder := _under_projects(p.resolve())) and folder.is_dir():
+                found.append(p.name)
+        return found
+    except OSError:  # not mounted here
+        return []
+
+
+def project_prompt(project):
+    """Added to the system prompt of a session that runs in a project: where
+    things are, now that the workspace isn't the working directory."""
+    return f"""\
+You're working in one of the person's projects, "{project}" (this folder). \
+It has its own conversation, apart from your main chat: you see nothing of \
+that chat and it sees nothing of this, except through the conversation log. \
+The project's own rules apply here: its AGENTS.md, its .pi/ skills and \
+extensions, and its git repository (plain git works on it; never rewrite its \
+history). Your memory of the person is the same everywhere: it's in {MEMORY} \
+(the instructions and the index are already in your context, the notes are in \
+{MEMORY}/notes). The conversation log is in {WORKSPACE}/history, files the \
+person sends land in {WORKSPACE}/uploads, and the tools you installed in \
+~/.local/bin are the same. You can't make sites from here. Replies go to \
+Telegram as plain text: no Markdown or HTML, links bare."""
+
+
 def read_env_file(*names):
     """Read KEY=value (or export KEY=value) lines from .env / .envrc."""
     values = {}
@@ -118,9 +178,10 @@ def resolve_model(name, config=None):
     return name
 
 
-def agent_env():
+def agent_env(project=""):
     """A clean environment: nothing from your shell leaks in, and HOME points at
-    the agent's own home, so pi ignores your own extensions, skills and settings."""
+    the agent's own home, so pi ignores your own extensions, skills and settings.
+    project: the folder this session works in ('' = the workspace itself)."""
     config = read_config()
     if not config.get("ZAI_API_KEY"):
         raise RuntimeError("No ZAI_API_KEY. Run ./setup to add your model keys")
@@ -142,11 +203,21 @@ def agent_env():
         "SITES_URL": config.get("SITES_URL", "http://127.0.0.1:8080"),
         # The secrets page, for links when the agent needs a key (secrets skill).
         "SECRETS_URL": config.get("SECRETS_URL", "http://127.0.0.1:8081"),
-        # Plain `git` in agent/ uses the workspace repo. (No GitHub login: the
-        # harness pushes the backup, see commit.py.)
-        "GIT_DIR": str(WORKSPACE_GIT),
-        "GIT_WORK_TREE": str(WORKSPACE),
+        # Which project this session works in, and where the workspace and its
+        # memory are (for the extensions in agent/.pi): the harness MCP server
+        # is told the project, so timers set here fire here (harness.ts); memory
+        # follows the person into every project (memory.ts); the task subagent
+        # loads the workspace's extensions when it runs elsewhere (task.ts).
+        "HARNESS_PROJECT": project,
+        "HARNESS_WORKSPACE": str(WORKSPACE),
+        "MEMORY_DIR": str(MEMORY),
     }
+    if not project:
+        # Plain `git` in agent/ uses the workspace repo. (No GitHub login: the
+        # harness pushes the backup, see commit.py.) In a project, git is the
+        # project's own.
+        env["GIT_DIR"] = str(WORKSPACE_GIT)
+        env["GIT_WORK_TREE"] = str(WORKSPACE)
     # Optional keys and overrides: present only if the person set them. Every
     # API key and base URL you configured (any provider, Tavily included) and
     # every MODEL_* override flows through — pi reads the keys at request time,
@@ -192,12 +263,15 @@ def prepare_home():
     # extensions and skills shipped in agent/) load without a dialog.
     merge_json(PI_DIR / "settings.json", {"defaultProjectTrust": "always"})
     # Our MCP server (mcp_server.py), reached over HTTP: send_message, timers,
-    # approve. Timeout 400s: approve can wait five minutes for the person.
-    merge_json(PI_DIR / "mcp.json", {"mcpServers": {"harness": {
-        "url": MCP_URL, "timeout": 400, "exposure": "direct",
-        "description": "Harness tools: message the person now, set follow-ups and "
-                       "schedules, list and cancel timers, check and request updates, "
-                       "and the approval check."}}})
+    # approve, is registered per session by the harness extension (agent/.pi/
+    # extensions/harness.ts), which also tells it the project. An older harness
+    # wrote it here instead, and a file entry wins over the extension's: out.
+    mcp = PI_DIR / "mcp.json"
+    if mcp.exists():
+        servers = json.loads(mcp.read_text()).get("mcpServers", {})
+        if "harness" in servers:
+            del servers["harness"]
+            merge_json(mcp, {"mcpServers": servers})
     # Extra model providers, straight from .env: any <NAME>_BASE_URL with its
     # <NAME>_API_KEY becomes an OpenAI-compatible provider in pi (DEVU_BASE_URL
     # -> the provider "devu"). Roles are detached from providers: a provider is
@@ -256,11 +330,41 @@ def prepare_home():
             (MEMORY / name).write_text(heading + "\n")
 
 
+def pi_command(model="fast", tools=TOOLS, system=APPEND_SYSTEM_PROMPT, project="", harness=True,
+               extra=(), session_id=None):
+    """pi's arguments for one run (see run_agent)."""
+    command = ["--mode", "rpc", "--model", resolve_model(model),
+               "--tools", tools, "--append-system-prompt", system]
+    if not harness:
+        # Site chats: no harness MCP tools, and the approvals extension only
+        # enforces outright denies (no one is around to answer an ask).
+        command.append("--no-mcp")
+    if project:
+        # A project's folder has its own .pi, not ours: load the workspace's
+        # extensions (web tools, approvals, memory, the subagent, the harness
+        # MCP server) and the skills that apply everywhere explicitly. The
+        # project's own extensions and skills load from its .pi as usual.
+        # (task.ts does the same for the subagent.)
+        for extension in sorted((WORKSPACE / ".pi" / "extensions").glob("*.ts")):
+            command += ["-e", str(extension)]
+        command += ["--skill", str(WORKSPACE / ".pi" / "skills" / "secrets"),
+                    "--skill", str(WORKSPACE / ".pi" / "skills" / "updating"),
+                    "--append-system-prompt", project_prompt(project)]
+    command += list(extra)
+    # pi resumes the session with this id in the working directory, or creates it.
+    if session_id:
+        command += ["--session-id", session_id]
+    return command
+
+
 def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
               tools=TOOLS, system=APPEND_SYSTEM_PROMPT, harness=True, extra=(),
-              env=None, on_event=None):
+              env=None, on_event=None, project=""):
     """Run one turn on `model` (a role or provider/id). session_id=None starts
-    a new session, otherwise resumes it (keep one model per session).
+    a new session, otherwise resumes it (keep one model per session). The run
+    is in the workspace, or in the project folder `project` (a name under
+    PROJECTS; the runner checks it). Sessions are per working directory, so a
+    project's conversation is its own whatever session id is passed.
     For site chats (web/sites.py): harness=False leaves out our MCP tools and
     approval asks, extra adds CLI arguments, env sets process variables, and
     on_event sees every pi record live (plus synthesized result events).
@@ -268,25 +372,17 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
     Steering: while the turn runs we call more_messages() about once a second.
     Any texts it returns are queued into the running turn, and the model reads
     them at its next step, so the user can redirect a turn that's in progress."""
-    command = ["--mode", "rpc", "--model", resolve_model(model),
-               "--tools", tools, "--append-system-prompt", system]
+    command = pi_command(model, tools, system, project, harness, extra, session_id)
     overrides = {}
     if not harness:
-        # Site chats: no harness MCP tools, and the approvals extension only
-        # enforces outright denies (no one is around to answer an ask).
-        command.append("--no-mcp")
         overrides["PI_HARNESS_APPROVALS"] = "off"
-    command += list(extra)
-    # pi resumes the session with this id in the workspace, or creates it.
-    if session_id:
-        command += ["--session-id", session_id]
     # pi runs in the runner container. We send the arguments (and any process
     # variables) as one JSON line, and from then on the socket is pi's stdin
     # (to it) and stdout (from it).
     host, port = RUNNER.split(":")
     sock = socket.create_connection((host, int(port)))
     stdin, stdout = sock.makefile("w"), sock.makefile("r")
-    stdin.write(json.dumps({"args": command, "env": overrides | (env or {})}) + "\n")
+    stdin.write(json.dumps({"args": command, "env": overrides | (env or {}), "project": project}) + "\n")
     stdin.flush()
 
     records = queue.Queue()
@@ -382,6 +478,9 @@ def run_agent(prompt, session_id=None, more_messages=lambda: [], model="fast",
             break
         last_record = time.time()
         record = json.loads(line)
+        if record.get("type") == "error":  # the runner couldn't start pi (no such project)
+            sock.close()
+            raise RuntimeError(record.get("error") or "the runner refused the run")
         if on_event:
             on_event(record)
         kind = record.get("type")

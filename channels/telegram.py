@@ -5,6 +5,9 @@
          the event tells the agent where
     Out: pending 'telegram' rows in `outbox` -> sendMessage
     Approvals: a message with Approve / Deny buttons; a press updates `approvals`
+    Projects: /project shows a picker (one button per folder under /home/dev/ai);
+    /project <name> or a press switches this chat to it, from then on every
+    message carries the project and runs in that folder (see harness/projects.py)
 
     uv run python -m channels.telegram
 """
@@ -20,6 +23,7 @@ from pathlib import Path
 
 from harness.agent import WORKSPACE, read_env_file
 from harness.db import DB_PATH, connect
+from harness.projects import current_project, describe, list_projects, resolve_project, set_project
 
 config = {**read_env_file(".env", ".envrc"), **{k: v for k, v in os.environ.items() if v}}  # a blank variable doesn't hide .env
 if not config.get("TELEGRAM_BOT_TOKEN"):
@@ -32,6 +36,9 @@ CHAT_ID = int(config["TELEGRAM_CHAT_ID"]) if config.get("TELEGRAM_CHAT_ID") else
 OFFSET_FILE = DB_PATH.parent / "telegram-offset"
 UPLOADS = WORKSPACE / "uploads"   # files you send, where the agent can read them
 MAX_DOWNLOAD = 20 * 1024 * 1024   # the most a bot may download from Telegram
+# /project [name]: switch this chat to one of the person's projects (or back
+# to the agent's own workspace). Also matches "/project@botname" from a group.
+PROJECT_COMMAND = re.compile(r"^/project(?:@\S+)?(?:\s+(.*))?$", re.S)
 
 
 def call(method, http_timeout=10, **params):
@@ -69,7 +76,7 @@ def save_file(message):
             if attempt == 2:
                 raise
             time.sleep(2)
-    return path.relative_to(WORKSPACE), None
+    return path, None  # absolute: the agent may be working in a project, not in its own workspace
 
 
 def receive():
@@ -102,6 +109,14 @@ def receive():
                       f"If that's you, run ./setup again and send your bot a message when it asks")
                 continue
             text = message.get("text") or message.get("caption") or ""
+            if PROJECT_COMMAND.match(text):  # switching projects is done here, not by the agent
+                try:
+                    switch_project(db, chat_id, text)
+                except Exception as error:
+                    print(f"telegram: /project failed ({error})")
+                    db.execute("INSERT INTO outbox (channel, text) VALUES ('telegram', ?)",
+                               (f"That didn't work ({error}). Try again?",))
+                continue
             try:
                 path, problem = save_file(message)
             except Exception as error:
@@ -113,8 +128,9 @@ def receive():
                 text = f"[The person uploaded a file. It's saved at {path}]\n{text}".strip()
             if not text:
                 continue  # a sticker, a location...: nothing we handle yet
-            db.execute("INSERT INTO events (source, text) VALUES ('telegram', ?)", (text,))
-            print(f"telegram: in  {text!r}")
+            project = current_project(db, "telegram", chat_id)  # the chat stays switched until /project says otherwise
+            db.execute("INSERT INTO events (source, text, project) VALUES ('telegram', ?, ?)", (text, project))
+            print(f"telegram: in  {text!r}" + (f"  [{project}]" if project else ""))
             # 👀 = "got it". The reply comes later, through the outbox.
             # Only cosmetic: if it fails, log it and keep listening.
             try:
@@ -124,9 +140,54 @@ def receive():
                 print(f"telegram: reaction failed ({error})")
 
 
+def switch_project(db, chat_id, text):
+    """/project: a picker with every project (and the agent's own workspace).
+    /project <name>: switch this chat to it; the messages that follow run in
+    that folder, in a conversation of its own, until the next switch."""
+    name = (PROJECT_COMMAND.match(text).group(1) or "").strip()
+    if not name:
+        buttons = [{"text": describe(p), "callback_data": f"project:{p}"} for p in ["", *list_projects()]]
+        try:
+            call("sendMessage", chat_id=chat_id,
+                 text=f"Project: {describe(current_project(db, 'telegram', chat_id))}. "
+                      "Pick one, or send /project <name>: your messages run there until you switch back.",
+                 reply_markup={"inline_keyboard": [buttons[i:i + 2] for i in range(0, len(buttons), 2)]})
+            return
+        except Exception:
+            pass  # buttons didn't go through: the list as text, through the outbox
+        db.execute("INSERT INTO outbox (channel, text) VALUES ('telegram', ?)",
+                   (f"Project: {describe(current_project(db, 'telegram', chat_id))}. Others: "
+                    + (", ".join(p["text"] for p in buttons[1:]) or "none found") + ".",))
+        return
+    name, problem = resolve_project(name)
+    if problem:
+        db.execute("INSERT INTO outbox (channel, text) VALUES ('telegram', ?)",
+                   (f"{problem.rstrip('.')}. Projects: " + (", ".join(list_projects()) or "none found") + ".",))
+        return
+    set_project(db, "telegram", chat_id, name)
+    db.execute("INSERT INTO outbox (channel, text) VALUES ('telegram', ?)", (f"Project: {describe(name)}.",))
+
+
+def pick_project(db, press):
+    """A button of the picker was pressed: switch, and say so in place of the buttons."""
+    name, problem = resolve_project(press["data"][len("project:"):])
+    if problem:
+        call("answerCallbackQuery", callback_query_id=press["id"], text=problem, show_alert=True)
+        return
+    set_project(db, "telegram", press["message"]["chat"]["id"], name)
+    call("answerCallbackQuery", callback_query_id=press["id"], text=f"Project: {describe(name)}")
+    call("editMessageText", chat_id=press["message"]["chat"]["id"], message_id=press["message"]["message_id"],
+         text=f"Project: {describe(name)}.")
+    print(f"telegram: project -> {describe(name)}")
+
+
 def answer(db, press):
-    """Record the person's decision, and replace the buttons with it."""
+    """Record the person's decision on an approval, or their project pick, and
+    replace the buttons with it."""
     if press["message"]["chat"]["id"] != CHAT_ID:
+        return
+    if press["data"].startswith("project:"):
+        pick_project(db, press)
         return
     decision, approval_id = press["data"].split(":")
     decided = db.execute("UPDATE approvals SET status = ? WHERE id = ? AND status = 'pending'",
@@ -166,6 +227,8 @@ def deliver():
         """).fetchall():
             try:
                 text = message["text"]
+                if message["project"]:  # which project this is about (the chat may have switched since)
+                    text = f"[{message['project']}] {text}"
                 for start in range(0, len(text), 4000):  # Telegram's limit is 4096 chars
                     call("sendMessage", chat_id=CHAT_ID, text=text[start:start + 4000])
             except Exception as error:

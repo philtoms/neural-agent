@@ -15,6 +15,7 @@ This is the repo for the Neural Breakdown video on building an always-on agent f
 - Approvals: anything that writes to outside systems (`git push`, deploys...) asks you first, with Approve / Deny buttons on Telegram.
 - Secrets: a private page for your API keys; the agent uses them one command at a time, and never sees the values in its output.
 - A fast GLM model for everyday chat, handing heavy work (research, coding, sites) to a stronger subagent (configure the models in `.env`)
+- Works in your projects: `/project` on Telegram picks a folder under `/home/dev/ai` (or `/project <name>`); the chat then runs there, with that project's `AGENTS.md` and `.pi/`, in a conversation of its own. The main chat stays the agent's workspace, and its memory of you follows it into every project.
 - Backed up to two private GitHub repos through a GitHub App you own: its workspace (reviewed and committed hourly by the agent) and your conversations.
 - Isolated: the agent runs in its own container with only your model keys and the keys you give it. Nothing is published to the internet.
 

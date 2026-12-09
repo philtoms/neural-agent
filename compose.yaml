@@ -23,6 +23,7 @@ services:
     image: neural-agent
     restart: unless-stopped
     command: python -m harness.runner
+    user: root
     environment:
       RUNNER_HOST: 0.0.0.0
       ZAI_API_KEY: ${ZAI_API_KEY:-}
@@ -51,7 +52,7 @@ services:
       - workspace-git:/app/data/workspace.git     # the workspace's git history
       - agent-secrets:/run/agent-secrets:ro       # your keys, used through with-secrets
       - chat-history:/app/agent/history:ro        # the conversation log: it can read, not change
-      - /home/dev/ai:/app/workspace/ai:Z
+      - /home/dev/ai:/app/workspace/ai:Z         # your projects: /project on Telegram picks one (PROJECTS in harness/agent.py)
 
   worker:
     <<: *harness
@@ -92,6 +93,7 @@ services:
       <<: *harness-env
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      RUNNER: runner:9000   # /project asks it which project folders exist
     volumes:
       - harness-data:/app/data
       - ./agent/uploads:/app/agent/uploads:Z  # files you send go here, for the agent to read

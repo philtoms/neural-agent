@@ -41,6 +41,8 @@ function mcpHeaders(): Record<string, string> {
   return {
     "Content-Type": "application/json",
     Accept: "application/json, text/event-stream",
+    // Which project this session works in, so the person is asked about it there.
+    "X-Pi-Project": process.env.HARNESS_PROJECT || "",
     ...(mcpSession ? { "mcp-session-id": mcpSession } : {}),
   };
 }

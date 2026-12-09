@@ -51,6 +51,7 @@ services:
       - workspace-git:/app/data/workspace.git     # the workspace's git history
       - agent-secrets:/run/agent-secrets:ro       # your keys, used through with-secrets
       - chat-history:/app/agent/history:ro        # the conversation log: it can read, not change
+      - /home/dev/ai:/app/workspace/ai:Z
 
   worker:
     <<: *harness
